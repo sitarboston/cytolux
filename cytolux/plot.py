@@ -79,10 +79,67 @@ def _pretty(lab):
     return lab
 
 
+class PolyGateROI(pg.PolyLineROI):
+    """A polygon gate.
+
+    pyqtgraph's PolyLineROI is a drawing primitive, not a gate. Each edge is a child
+    item that sits above the polygon, grabs clicks within four pixels of the line, and
+    responds by inserting a vertex. On a wide gate the edges are a thin frame and that
+    behaviour is merely surprising. On a narrow one it is fatal: the singlet gate drawn
+    on FSC-H against FSC-A is two long edges a few pixels apart, so the edges *are* the
+    interior. Every click inside such a gate lands on an edge, which means the click
+    never reaches the gate (no context menu, no double-click to step into the
+    population) and the gate silently gains two vertices. Four clicks took a four-vertex
+    singlet gate to twelve, each one written back into the workspace.
+
+    Here an edge is part of the gate rather than a control of its own: clicking one is
+    clicking the gate. A vertex can still be inserted, with Alt held, so the capability
+    remains but cannot be triggered by accident.
+    """
+
+    def addSegment(self, *args, **kwargs):
+        out = super().addSegment(*args, **kwargs)
+        for seg in self.segments:
+            # Right-clicks too, so the gate's own menu opens from an edge as well as
+            # from the middle. Without this the click falls through to pyqtgraph's
+            # handle menu, or to nothing at all on a gate with no middle left.
+            seg.setAcceptedMouseButtons(QtCore.Qt.LeftButton | QtCore.Qt.RightButton)
+            seg.mouseDragEvent = self._segment_drag
+        return out
+
+    def _segment_drag(self, ev):
+        """Dragging an edge drags the gate.
+
+        pyqtgraph's segments claim the left-button drag so as not to compete with the
+        polygon underneath, and then discard it. On a wide gate what is discarded is a
+        few pixels of frame. On a narrow gate the two strips meet in the middle, so the
+        gate cannot be moved at all: every grab inside it is thrown away. Re-pointing
+        the event at the polygon puts the drag back where it belongs, with the
+        coordinates resolved in the polygon's own frame rather than the edge's.
+        """
+        ev.currentItem = self
+        self.mouseDragEvent(ev)
+
+    def segmentClicked(self, segment, ev=None, pos=None):
+        """Forward the click to the gate instead of editing the outline.
+
+        Alt+click keeps pyqtgraph's behaviour and inserts a vertex at the click, which
+        is the one case where the user has asked for the outline to change.
+        """
+        if ev is not None and (ev.modifiers() & QtCore.Qt.AltModifier):
+            super().segmentClicked(segment, ev=ev, pos=pos)
+            return
+        if ev is not None:
+            self.sigClicked.emit(self, ev)
+
+
 class GateView(pg.ViewBox):
     """ViewBox that turns mouse gestures into gate shapes when a drawing tool is active."""
 
     shape_drawn = QtCore.Signal(str, object)   # tool, geometry
+    draw_rejected = QtCore.Signal(str)         # why nothing was created
+
+    MIN_DRAW_PX = 4            # smaller than this in either direction is a stray click
 
     def __init__(self):
         super().__init__(enableMenu=False)
@@ -136,8 +193,32 @@ class GateView(pg.ViewBox):
         self._temp.setRect(r)
         if ev.isFinish():
             self._cancel()
-            if r.width() > 0.005:
+            ok, why = self._big_enough(r)
+            if ok:
                 self.shape_drawn.emit(self.tool, (r.left(), r.top(), r.right(), r.bottom()))
+            else:
+                self.draw_rejected.emit(why)
+
+    def _big_enough(self, r):
+        """Is this drag a gate, or a slipped click?
+
+        The test used to be `width > 0.005` of the x axis, which got it wrong in both
+        directions. A tall narrow gate - a singlet gate, or any tight gate on a scatter
+        channel - is a few thousandths of the axis wide and was thrown away without a
+        word, so the user drew it again and again and nothing appeared. Meanwhile height
+        was never checked at all, so a horizontal swipe produced a gate of zero area that
+        was saved, listed in the tree and matched no events ever.
+
+        Four device pixels on each axis that the gate actually has is the real question:
+        below that there is nothing to see and nothing to grab, whatever fraction of the
+        axis it works out to.
+        """
+        px, py = self.viewPixelSize()
+        if r.width() < self.MIN_DRAW_PX * px:
+            return False, "Too narrow to be a gate - drag further across."
+        if not self.hist_mode and self.tool != "range" and r.height() < self.MIN_DRAW_PX * py:
+            return False, "Too flat to be a gate - a gate of no height holds no events."
+        return True, ""
 
     def mouseClickEvent(self, ev):
         if ev.button() != QtCore.Qt.LeftButton:
@@ -445,6 +526,9 @@ class GatePlot(pg.PlotWidget):
             else:
                 continue
             self._add_gate(path, g, swap, stats)
+        # Gates are rebuilt on every redraw, so a tool held across a redraw has to be
+        # re-applied to the new items or the lock silently lapses.
+        self._apply_tool_lock()
 
     def _label(self, path, stats, x, y):
         name = path.rsplit("/", 1)[1]
@@ -511,7 +595,7 @@ class GatePlot(pg.PlotWidget):
             v = np.asarray(g["vertices"], float)
             if swap:
                 v = v[:, ::-1]
-            roi = pg.PolyLineROI(v.tolist(), closed=True, pen=GATE_PEN, hoverPen=GATE_HOVER)
+            roi = PolyGateROI(v.tolist(), closed=True, pen=GATE_PEN, hoverPen=GATE_HOVER)
 
             def done(r=roi):
                 pts = [r.mapToParent(p) for p in r.getState()["points"]]
@@ -552,11 +636,13 @@ class GatePlot(pg.PlotWidget):
                     ANG = 90.0 - ANG
                 self.gate_edited.emit(path, dict(g, center=C, axes=[A, B], angle=ANG))
         if roi is not None:
-            self._style_handles(roi)
             roi.sigRegionChangeFinished.connect(done)
             roi.setAcceptedMouseButtons(QtCore.Qt.LeftButton | QtCore.Qt.RightButton)
             roi.sigClicked.connect(lambda r, ev, p=path: self._roi_clicked(p, ev))
             self.addItem(roi)
+            # after addItem: handle sizing needs the view box to know how big the gate
+            # is in pixels
+            self._style_handles(roi)
             self.gate_items.append(roi)
         else:
             # drawn on other axes (e.g. a FlowJo polygon on linear, viewed on biex): true outline, read-only
@@ -572,15 +658,29 @@ class GatePlot(pg.PlotWidget):
 
     @staticmethod
     def _style_handles(roi):
-        """Make the grab points obvious.
+        """Make the grab points obvious, without burying a small gate under them.
 
         pyqtgraph draws handles as small faint dots, which is fine once you know they
         are there and no help at all when you are hunting for the place to pinch. These
         are larger, filled white and outlined in the gate's own red, so a gate announces
         where it can be taken hold of.
+
+        Size has to follow the gate, though. A singlet gate twenty pixels wide, with a
+        fourteen-pixel disc on each corner, is a gate you cannot see: the handles meet
+        in the middle and hide the events the gate was drawn around. Capping the radius
+        at a quarter of the gate's shorter side leaves the inside of every gate visible,
+        at whatever size it is drawn.
         """
+        r = roi.boundingRect()
+        vb = roi.getViewBox()
+        side = None
+        if vb is not None:
+            px, py = vb.viewPixelSize()
+            if px > 0 and py > 0:
+                side = min(abs(r.width()) / px, abs(r.height()) / py)
+        radius = HANDLE_RADIUS if side is None else max(3, min(HANDLE_RADIUS, side / 4))
         for h in roi.getHandles():
-            h.radius = HANDLE_RADIUS
+            h.radius = radius
             h.pen = HANDLE_PEN
             h.currentPen = HANDLE_PEN
             h.brush = HANDLE_BRUSH
@@ -596,6 +696,40 @@ class GatePlot(pg.PlotWidget):
     # ------------------------------------------------------------------ drawing
     def set_tool(self, tool):
         self.vb.set_tool(tool)
+        self._apply_tool_lock()
+
+    def _apply_tool_lock(self):
+        """While a drawing tool is held, existing gates stop taking the mouse.
+
+        A gate on screen is an ROI, and an ROI grabs any drag that starts on top of it.
+        With the rectangle tool in hand and the pointer over an existing gate, the drag
+        therefore moved that gate instead of drawing the new one - so the one thing you
+        could not do was draw a gate where the events are, which is the only place
+        anybody wants to draw one. Sibling gates on a crowded plot were unreachable.
+
+        The lock comes off the moment the pointer tool comes back, so editing is
+        unaffected.
+        """
+        locked = self.vb.tool != "pointer"
+        for it in self.gate_items:
+            if isinstance(it, pg.ROI):
+                if not hasattr(it, "_cytolux_translatable"):
+                    it._cytolux_translatable = it.translatable
+                    it._cytolux_buttons = it.acceptedMouseButtons()
+                it.translatable = False if locked else it._cytolux_translatable
+                it.setAcceptedMouseButtons(QtCore.Qt.NoButton if locked
+                                           else it._cytolux_buttons)
+                it.setAcceptHoverEvents(not locked)
+                for h in it.getHandles():
+                    if not hasattr(h, "_cytolux_buttons"):
+                        h._cytolux_buttons = h.acceptedMouseButtons()
+                    h.setAcceptedMouseButtons(QtCore.Qt.NoButton if locked
+                                              else h._cytolux_buttons)
+                    h.setVisible(not locked)
+            elif isinstance(it, (pg.InfiniteLine, pg.LinearRegionItem)):
+                if not hasattr(it, "_cytolux_movable"):
+                    it._cytolux_movable = it.movable
+                it.setMovable(False if locked else it._cytolux_movable)
 
     def _on_drawn(self, tool, geom):
         if self.ctx is None:

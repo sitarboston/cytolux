@@ -26,9 +26,18 @@ Download the file for your platform from the
 Neither the Windows nor the macOS build is code-signed, which is why both warn on
 first launch. Every file has a matching `.sha256`.
 
-**From this source tree instead:** `./install.sh` adds the applications-menu entry,
-the icons, a `cytolux` command and the `.fgw` and `.fcs` file associations. It runs
-the app out of the checkout, so `git pull` updates it. `./install.sh --uninstall` reverses it.
+**From this source tree instead:**
+
+```bash
+python3 -m venv ~/venvs/cytolux
+~/venvs/cytolux/bin/pip install -e .
+./install.sh
+```
+
+`install.sh` adds the applications-menu entry, the icons, a `cytolux` command and the
+`.fgw` and `.fcs` file associations. It runs the app out of the checkout, so `git pull`
+updates it. `./install.sh --uninstall` reverses it. It finds an interpreter that has the
+dependencies; set `CYTOLUX_PYTHON` to choose one yourself.
 
 **Start:** Cytolux in the applications menu, `cytolux [workspace.fgw | fcs_folder]`,
 or `~/cytolux/cytolux.sh`. Press F1 in the app for the quick guide.

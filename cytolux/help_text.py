@@ -96,6 +96,7 @@ SHORTCUTS = {
     "Select, Rectangle, Polygon, Ellipse, Quadrant, Range tools": "1 to 6",
     "Cancel drawing and go back to Select": "Esc",
     "Close a polygon": "Enter",
+    "Add a vertex to a polygon gate": "Alt+click its edge",
 }
 
 TAB_TIPS = {
@@ -163,7 +164,15 @@ TOPICS = [
     ("draw a gate, rectangle, polygon, ellipse, quadrant, histogram range",
      "Pick a tool from the toolbar, keys 1 to 6. Polygon: click the corners and close with "
      "double-click, Enter, or by clicking the first point. Quadrant: click the crossing point. "
-     "Range works on a histogram, so set Y to [Histogram] first."),
+     "Range works on a histogram, so set Y to [Histogram] first. A drawing tool suspends the "
+     "gates already on the plot, so you can draw straight over one."),
+    ("edit a gate, move a gate, reshape a gate, add a vertex, narrow gate, singlet gate, "
+     "cannot click inside my gate",
+     "With the Select tool: drag anywhere inside a gate to move it, drag a corner or vertex to "
+     "reshape it, double-click inside it to step into that population, right-click for its menu. "
+     "All of that works anywhere inside the gate, however narrow it is - a singlet gate on "
+     "FSC-H against FSC-A included. To add a vertex to a polygon, Alt+click the edge where you "
+     "want it; a plain click will not change the outline."),
     ("overlay histograms, compare samples on one marker, did it shift, stacked, "
      "offset, ridgeline, modal normalisation, half offset",
      "The Overlay tab. Pick a channel, then choose what to lay over what: the samples you "

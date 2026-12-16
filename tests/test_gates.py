@@ -112,3 +112,45 @@ def test_gate_outline_one_dimensional_rect_has_no_outline():
     xf = tx.biex(T)
     g = {"type": "rect", "dims": ["A"], "xf": [dict(xf)], "min": [0.2], "max": [0.8]}
     assert gate_outline(g, xf, xf) is None
+
+
+# --- malformed gates ----------------------------------------------------------------
+# A gate can reach the engine from a FlowJo import or a hand-edited .fgw as well as from
+# the mouse, so a shape that encloses nothing has to report nothing rather than whatever
+# the arithmetic happens to produce.
+
+def test_a_two_vertex_polygon_encloses_nothing():
+    """Ray casting across a line segment still reports the events whose row crosses it -
+    66 out of 1000 on a diagonal pair - so a malformed polygon claimed a population that
+    was not there."""
+    import numpy as np
+    from cytolux import transforms as tx
+    from cytolux.engine import Workspace, gate_mask
+    from helpers import FakeSample, attach
+    T = 262144.0
+    ws = Workspace()
+    s = attach(ws, FakeSample("x.fcs", {"A": np.linspace(0, T, 1000),
+                                        "B": np.linspace(0, T, 1000)}))
+    lin = tx.linear(T)
+    g = {"type": "poly", "dims": ["A", "B"], "xf": [lin, lin],
+         "vertices": [[0.2, 0.2], [0.8, 0.8]]}
+    assert gate_mask(ws.events(s), g).sum() == 0
+
+
+def test_an_ellipse_with_a_collapsed_axis_encloses_nothing():
+    """And does it without dividing by zero on the way."""
+    import warnings
+    import numpy as np
+    from cytolux import transforms as tx
+    from cytolux.engine import Workspace, gate_mask
+    from helpers import FakeSample, attach
+    T = 262144.0
+    ws = Workspace()
+    s = attach(ws, FakeSample("x.fcs", {"A": np.linspace(0, T, 1000),
+                                        "B": np.linspace(0, T, 1000)}))
+    lin = tx.linear(T)
+    g = {"type": "ellipse", "dims": ["A", "B"], "xf": [lin, lin],
+         "center": [0.5, 0.5], "axes": [0.0, 0.2], "angle": 0.0}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert gate_mask(ws.events(s), g).sum() == 0
