@@ -6,6 +6,34 @@ introduced them, and were never packaged.
 
 ## Unreleased
 
+- A narrow gate can be clicked. Reported from the bench: with a gate drawn around the
+  singlet diagonal on FSC-H against FSC-A, nothing inside it responded. pyqtgraph makes
+  each edge of a polygon a child item that claims the mouse within four pixels of the
+  line and answers a click by inserting a vertex, and a singlet gate is two long edges a
+  few pixels apart, so the edges were the whole interior. Double-clicking into the
+  population did nothing, right-clicking raised no menu, dragging did not move the gate,
+  and every click added two vertices that were saved into the workspace - four clicks
+  took a four-vertex gate to twelve. An edge is now part of the gate; Alt+click its edge
+  to add a vertex on purpose.
+- A gate too thin to pass `width > 0.005` of the x axis used to vanish with no message,
+  while a flat swipe produced a gate of zero area that was saved and matched no events.
+  The threshold is now four device pixels on each axis the gate has, and a refusal says
+  why in the status bar.
+- A drawing tool suspends the gates already on the plot, so a gate can be drawn over one
+  that is already there instead of dragging it about.
+- Drag handles shrink with the gate, so four of them no longer bury a gate twenty pixels
+  across along with the events it was drawn around.
+- A two-vertex polygon and an ellipse with a collapsed axis enclose nothing. The polygon
+  had been given 66 events out of 1000 by ray casting across the line segment, and the
+  ellipse divided by zero.
+- `cytolux.sh` and `install.sh` find an interpreter that has the dependencies rather
+  than naming one conda environment that had stopped existing, which left the
+  application unable to start with only "No such file or directory" to go on.
+  `CYTOLUX_PYTHON` overrides.
+- First tests that send mouse events. Everything in the suite had called the handlers
+  directly, which proves the handlers work and says nothing about which item a click
+  reaches - which is what was broken.
+
 ## 0.3.2, 2026-11-26
 
 - MIT licence, CITATION.cff, and a screenshot of the Confidence panel at the top of
