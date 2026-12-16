@@ -132,6 +132,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.plot.gate_edited.connect(self._gate_edited)
         self.plot.gate_open.connect(self._select_pop)
         self.plot.gate_menu.connect(lambda path, pos: self._pop_menu(path, pos))
+        # A drag too small to be a gate used to vanish without comment, so the user drew
+        # it again and again and nothing appeared. Say what happened.
+        self.plot.vb.draw_rejected.connect(lambda why: self.statusBar().showMessage(why, 6000))
         self.cb_x, self.cb_y = QtWidgets.QComboBox(), QtWidgets.QComboBox()
         self.cb_xf_x, self.cb_xf_y = QtWidgets.QComboBox(), QtWidgets.QComboBox()
         for cb in (self.cb_xf_x, self.cb_xf_y):

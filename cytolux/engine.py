@@ -197,15 +197,29 @@ def gate_mask(ed, g, vals=None):
             if hi is not None:
                 m &= v < hi
     elif t == "poly":
-        m = points_in_polygon(vals[0], vals[1], np.asarray(g["vertices"], dtype=float))
+        v = np.asarray(g["vertices"], dtype=float)
+        if len(v) < 3:
+            # Two vertices are a line segment, not a region. Ray casting across one
+            # still reports the events whose row happens to cross it - 66 out of 1000
+            # on a diagonal pair - so a malformed gate from an import or a hand-edited
+            # workspace would claim a population that does not exist. Nothing is
+            # enclosed, so nothing is inside.
+            m = np.zeros(ed.n, dtype=bool)
+        else:
+            m = points_in_polygon(vals[0], vals[1], v)
     elif t == "ellipse":
         cx, cy = g["center"]
         a, b = g["axes"]
-        th = math.radians(g.get("angle", 0.0))
-        dx, dy = vals[0] - cx, vals[1] - cy
-        u = dx * math.cos(th) + dy * math.sin(th)
-        w = -dx * math.sin(th) + dy * math.cos(th)
-        m = (u / a) ** 2 + (w / b) ** 2 <= 1.0
+        if not (a > 0 and b > 0):
+            # A collapsed axis divides by zero, which numpy answers with a warning and
+            # a mask of nothing. Say "nothing" directly rather than by accident.
+            m = np.zeros(ed.n, dtype=bool)
+        else:
+            th = math.radians(g.get("angle", 0.0))
+            dx, dy = vals[0] - cx, vals[1] - cy
+            u = dx * math.cos(th) + dy * math.sin(th)
+            w = -dx * math.sin(th) + dy * math.cos(th)
+            m = (u / a) ** 2 + (w / b) ** 2 <= 1.0
     else:
         raise ValueError(t)
     return ~m if g.get("invert") else m
