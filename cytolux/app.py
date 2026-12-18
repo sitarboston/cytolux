@@ -102,6 +102,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build()
         self._update_title()
         self._restore_layout()
+        theme.dark_titlebar(self)   # Windows only; the palette does not reach the frame
 
     # ================================================================== layout
     def _build(self):

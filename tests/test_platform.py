@@ -362,3 +362,108 @@ def test_preflight_names_the_library_and_the_package(monkeypatch):
     assert "apt install libxcb-cursor0" in msg
     assert "dnf install xcb-util-cursor" in msg
     assert "wayland" in msg.lower(), "offer the way out that needs no root"
+
+
+# --- the part of a Windows window the palette cannot reach -----------------------------
+# The application palette stops at the client area. On Windows the frame and the caption
+# bar are drawn by the desktop window manager from the system setting, so a machine set
+# to light mode gave the dim theme a white title bar above a charcoal window. Qt has no
+# API for it; these tests pin the DWM call, since no runner here is Windows.
+
+class FakeDwm:
+    """Stands in for dwmapi.dll. Records what it was asked and answers like Windows."""
+
+    def __init__(self, accepts=(20,)):
+        self.accepts = accepts
+        self.calls = []
+
+    def DwmSetWindowAttribute(self, hwnd, attr, value, size):
+        import ctypes
+        self.calls.append((int(hwnd.value), int(attr.value),
+                           ctypes.cast(value, ctypes.POINTER(ctypes.c_int))[0], int(size)))
+        return 0 if int(attr.value) in self.accepts else -2147024809   # E_INVALIDARG
+
+
+class FakeWindll:
+    def __init__(self, dwm):
+        self.dwmapi = dwm
+
+
+def _fake_windows(monkeypatch, dwm):
+    import ctypes
+    from cytolux import theme
+    monkeypatch.setattr(theme.sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "windll", FakeWindll(dwm), raising=False)
+
+
+def test_the_title_bar_is_left_alone_off_windows(app, monkeypatch):
+    from PySide6 import QtWidgets
+    from cytolux import theme
+    monkeypatch.setattr(theme.sys, "platform", "linux")
+    w = QtWidgets.QWidget()
+    assert theme.dark_titlebar(w) is False
+    monkeypatch.setattr(theme.sys, "platform", "darwin")
+    assert theme.dark_titlebar(w) is False, "macOS takes the caption from the background"
+    w.deleteLater()
+
+
+def test_a_windows_title_bar_is_set_dark(app, monkeypatch):
+    from PySide6 import QtWidgets
+    from cytolux import theme
+    dwm = FakeDwm()
+    _fake_windows(monkeypatch, dwm)
+    w = QtWidgets.QWidget()
+    assert theme.dark_titlebar(w) is True
+    assert len(dwm.calls) == 1, "stop at the first attribute that works"
+    hwnd, attr, value, size = dwm.calls[0]
+    assert hwnd == int(w.winId())
+    assert attr == 20, "DWMWA_USE_IMMERSIVE_DARK_MODE on Windows 10 1903 and later"
+    assert value == 1 and size == 4
+    w.deleteLater()
+
+
+def test_an_older_windows_gets_the_older_attribute(app, monkeypatch):
+    """Microsoft renumbered the attribute from 19 to 20 without saying so."""
+    from PySide6 import QtWidgets
+    from cytolux import theme
+    dwm = FakeDwm(accepts=(19,))
+    _fake_windows(monkeypatch, dwm)
+    w = QtWidgets.QWidget()
+    assert theme.dark_titlebar(w) is True
+    assert [c[1] for c in dwm.calls] == [20, 19]
+    w.deleteLater()
+
+
+def test_a_windows_too_old_for_either_is_not_an_error(app, monkeypatch):
+    from PySide6 import QtWidgets
+    from cytolux import theme
+    dwm = FakeDwm(accepts=())
+    _fake_windows(monkeypatch, dwm)
+    w = QtWidgets.QWidget()
+    assert theme.dark_titlebar(w) is False, "a light caption, not a crash on startup"
+    w.deleteLater()
+
+
+def test_a_child_widget_is_not_a_window(app, monkeypatch):
+    from PySide6 import QtWidgets
+    from cytolux import theme
+    dwm = FakeDwm()
+    _fake_windows(monkeypatch, dwm)
+    parent = QtWidgets.QWidget()
+    child = QtWidgets.QLabel("x", parent)
+    assert theme.dark_titlebar(child) is False
+    assert dwm.calls == [], "a label has no title bar to set"
+    parent.deleteLater()
+
+
+def test_every_dialog_is_caught_not_only_the_main_window(app, monkeypatch):
+    """A dozen dialogs would otherwise keep white caption bars in a dark application."""
+    from PySide6 import QtCore, QtWidgets
+    from cytolux import theme
+    dwm = FakeDwm()
+    _fake_windows(monkeypatch, dwm)
+    watcher = theme._WindowWatcher()
+    dlg = QtWidgets.QDialog()
+    watcher.eventFilter(dlg, QtCore.QEvent(QtCore.QEvent.Show))
+    assert [c[0] for c in dwm.calls] == [int(dlg.winId())]
+    dlg.deleteLater()
