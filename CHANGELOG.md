@@ -6,6 +6,15 @@ introduced them, and were never packaged.
 
 ## Unreleased
 
+- A gate imported from FlowJo lands where FlowJo puts it on an axis that starts below
+  zero. FlowJo writes `minRange` on a linear axis and sets it negative whenever the
+  sample has events below zero, which on compensated scatter is most of the time, and a
+  gate's coordinates are written against that axis. Reading only `maxRange` shifted every
+  gate on the axis by the offset: one workspace had FSC-A on [-15799.7, 1048576], 1.5% of
+  the axis, and 1.5% of a scatter gate is a few hundred cells.
+- A population FlowJo has not calculated is left out of the comparison rather than
+  counted as -1. The sentinel was being read as a number, which manufactured differences
+  of tens of thousands of events out of nowhere - enough to bury the real ones.
 - A narrow gate can be clicked. Reported from the bench: with a gate drawn around the
   singlet diagonal on FSC-H against FSC-A, nothing inside it responded. pyqtgraph makes
   each edge of a polygon a child item that claims the mouse within four pixels of the
