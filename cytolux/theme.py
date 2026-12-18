@@ -1,42 +1,63 @@
-"""A warm, quiet interface: cream paper rather than a sheet of white.
+"""A dim instrument panel: the window recedes, the measurement is the bright thing.
 
-Two rules sit behind the choices here, and they pull in opposite directions.
+Three rules sit behind the choices here.
 
-The first is that a screen full of pure white is tiring, and a flow cytometry window is
-mostly background. Cream reads as paper, which is what the thing is.
+The first is that the data should be the brightest thing on the screen. A cytometry
+window is mostly chrome - tree, list, toolbars, table - and on a light theme all of
+that chrome is brighter than the plot, so the eye is pulled away from the one region
+that carries the measurement. Dark chrome inverts that: the density plot is the only
+luminous object in the window, which is where attention belongs for an afternoon of
+gating.
+
+Dim, though, and not black. The first attempt at this went to near-black panels under
+white text, and an hour of it is its own kind of tiring: maximum contrast everywhere
+means the eye has nowhere to rest, and every edge in the window competes with the data
+for attention. These are soft charcoals a few steps up from black, with off-white text
+rather than white. Text still clears the 4.5:1 that WCAG asks for - there are tests -
+but nothing in the chrome is louder than it needs to be.
 
 The second is that the plot canvas is not decoration, it is the measurement. Texture
 belongs on the window chrome, never behind the data: a faint mottle under a density
 plot competes with the lowest contour and makes sparse events ambiguous, which is
-exactly where the eye is already working hardest. So the canvas is flat, and a figure
-exported for publication goes back to plain white, because that is what journals take.
+exactly where the eye is already working hardest. So the canvas is flat.
+
+The third is that none of this may follow the data out of the door. A figure exported
+for publication goes on plain white with black ink, whatever the screen shows, because
+that is what journals take - so everything drawn on the canvas takes its colour from
+`plot_colors(figure)` rather than from a constant.
 """
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
-PAPER = "#F4EFE2"        # window background, the warmest tone
-PANEL = "#FAF6EB"        # docks, toolbars, lists
-CANVAS = "#F8F3E5"       # the plot itself: clearly cream, still light enough for data
+PAPER = "#242931"        # window background: soft charcoal, not black
+PANEL = "#2C323B"        # docks, toolbars, lists: one step up, so panels read as raised
+CANVAS = "#1B1F26"       # the plot itself: a shade below the panels, a well for the data
 FIGURE = "#FFFFFF"       # what an exported figure uses, whatever the screen shows
-INK = "#2B2721"
-MUTED = "#6B6355"
-LINE = "#DDD3BE"
-SELECT = "#DEC9A0"
-HILITE = "#8A6D3B"
+INK = "#D8DBE1"          # primary text: off-white, not white - white on dark glares
+MUTED = "#98A1AD"
+LINE = "#3A414C"         # borders and dividers
+SELECT = "#3A5A7D"       # selected row: a blue that still carries INK comfortably
+HILITE = "#7FB6E8"       # links, focus, the one accent
 
 TILE = 64
 TEXTURE_STRENGTH = 2.2   # peak RGB deviation; above about 4 it starts to look dirty
 
 
+RAISED = "#353C47"       # hover, and the face of a control under the pointer
+SUNKEN = "#20252D"       # the inside of a field, a step below its panel
+DISABLED = "#707887"
+
+
 def texture_pixmap(seed=11):
-    """A small tile of very faint warm noise, for the window background.
+    """A small tile of very faint noise, for the window background.
 
     Deliberately weak. The point is to stop a large flat area reading as a blank screen,
     not to be noticed. Two units of RGB is under a tenth of the contrast step the eye
     resolves on a mid tone, so it registers as paper rather than as a pattern.
     """
     rng = np.random.default_rng(seed)
-    base = np.array([244, 239, 226], dtype=float)
+    base = np.array([QtGui.QColor(PAPER).red(), QtGui.QColor(PAPER).green(),
+                     QtGui.QColor(PAPER).blue()], dtype=float)
     noise = rng.normal(0.0, TEXTURE_STRENGTH, size=(TILE, TILE, 1))
     grain = rng.normal(0.0, TEXTURE_STRENGTH * 0.4, size=(TILE, TILE, 3))
     arr = np.clip(base + noise + grain, 0, 255).astype(np.uint8)
@@ -50,53 +71,161 @@ def palette():
     ink, muted = QtGui.QColor(INK), QtGui.QColor(MUTED)
     p.setBrush(QtGui.QPalette.Window, QtGui.QBrush(texture_pixmap()))
     p.setColor(QtGui.QPalette.WindowText, ink)
-    p.setColor(QtGui.QPalette.Base, QtGui.QColor(PANEL))
-    p.setColor(QtGui.QPalette.AlternateBase, QtGui.QColor(PAPER))
+    p.setColor(QtGui.QPalette.Base, QtGui.QColor(SUNKEN))
+    p.setColor(QtGui.QPalette.AlternateBase, QtGui.QColor(PANEL))
     p.setColor(QtGui.QPalette.Text, ink)
     p.setColor(QtGui.QPalette.Button, QtGui.QColor(PANEL))
     p.setColor(QtGui.QPalette.ButtonText, ink)
     p.setColor(QtGui.QPalette.ToolTipBase, QtGui.QColor(PANEL))
     p.setColor(QtGui.QPalette.ToolTipText, ink)
     p.setColor(QtGui.QPalette.Highlight, QtGui.QColor(SELECT))
-    p.setColor(QtGui.QPalette.HighlightedText, ink)
+    p.setColor(QtGui.QPalette.HighlightedText, QtGui.QColor("#FFFFFF"))
     p.setColor(QtGui.QPalette.Link, QtGui.QColor(HILITE))
+    p.setColor(QtGui.QPalette.LinkVisited, QtGui.QColor(HILITE))
     p.setColor(QtGui.QPalette.PlaceholderText, muted)
+    # Fusion draws its own frames and bevels from these three, and on a dark palette
+    # the defaults are lighter than the panels they outline, which puts a pale box
+    # round every widget.
+    p.setColor(QtGui.QPalette.Light, QtGui.QColor(RAISED))
+    p.setColor(QtGui.QPalette.Mid, QtGui.QColor(MUTED))
+    p.setColor(QtGui.QPalette.Dark, QtGui.QColor(LINE))
+    p.setColor(QtGui.QPalette.Shadow, QtGui.QColor("#000000"))
     for role in (QtGui.QPalette.WindowText, QtGui.QPalette.Text, QtGui.QPalette.ButtonText):
-        p.setColor(QtGui.QPalette.Disabled, role, QtGui.QColor("#A59D8C"))
+        p.setColor(QtGui.QPalette.Disabled, role, QtGui.QColor(DISABLED))
+    p.setColor(QtGui.QPalette.Disabled, QtGui.QPalette.Highlight, QtGui.QColor(LINE))
     return p
 
 
+# --------------------------------------------------------------- the plot surface
+# Everything drawn inside a plot - gate outlines, drag handles, labels, axes, dots -
+# has to work on two backgrounds: the dark canvas on screen, and plain white in an
+# exported figure. Keeping both sets here, rather than as constants in plot.py, is
+# what stops an export shipping white gate outlines on white paper.
+SCREEN_PLOT = {
+    "axis": "#929BA7",          # axis line and tick labels
+    "ink": "#D8DBE1",           # anything written on the canvas
+    "gate": "#E6EAF0",          # gate outlines: the brightest line in the window
+    "gate_hover": "#FF8080",
+    "readonly": "#808A97",
+    "draw": "#FF8080",          # the rubber band while a gate is being drawn
+    "contour": "#CED6E0",
+    "handle_pen": "#FF8080",
+    "handle_fill": (238, 242, 248, 235),
+    "label_fg": "#E8EBF0",
+    "label_bg": (27, 31, 38, 210),
+    "dots": (150, 198, 240, 150),
+    "curve": "#7FB6E8",         # histogram outline
+    "curve_fill": (127, 182, 232, 70),
+    "empty": CANVAS,            # a density bin with nothing in it
+}
+
+FIGURE_PLOT = {
+    "axis": "#000000",
+    "ink": "#111111",
+    "gate": "#000000",
+    "gate_hover": "#D01E1E",
+    "readonly": "#5A5A5A",
+    "draw": "#D01E1E",
+    "contour": "#191919",
+    "handle_pen": "#C02323",
+    "handle_fill": (255, 255, 255, 235),
+    "label_fg": "#000000",
+    "label_bg": (255, 255, 255, 200),
+    "dots": (30, 30, 30, 140),
+    "curve": "#28287A",
+    "curve_fill": (120, 140, 220, 120),
+    "empty": FIGURE,
+}
+
+
+def plot_colors(figure=False):
+    """Colours for things drawn on the plot canvas. `figure=True` is the export set."""
+    return dict(FIGURE_PLOT if figure else SCREEN_PLOT)
+
+
 STYLESHEET = """
-QToolBar, QStatusBar, QMenuBar {{ background: {panel}; border: 0; }}
-QMenuBar::item:selected, QMenu::item:selected {{ background: {select}; color: {ink}; }}
-QMenu {{ background: {panel}; border: 1px solid {line}; }}
-QToolTip {{ background: {panel}; color: {ink}; border: 1px solid {line}; padding: 4px; }}
-QDockWidget::title {{ background: {panel}; padding: 5px; border-bottom: 1px solid {line}; }}
-QTreeWidget, QListWidget, QTableWidget, QTableView, QLineEdit, QTextBrowser,
-QComboBox, QSpinBox, QDoubleSpinBox {{
-    background: {panel}; border: 1px solid {line}; border-radius: 3px;
-    selection-background-color: {select}; selection-color: {ink};
+QToolBar {{ background: {panel}; border: 0; border-bottom: 1px solid {line};
+            padding: 3px; spacing: 2px; }}
+QToolBar::separator {{ background: {line}; width: 1px; margin: 4px 6px; }}
+QToolButton {{ border: 1px solid transparent; border-radius: 4px; padding: 4px 7px; }}
+QToolButton:hover {{ background: {raised}; border-color: {line}; }}
+QToolButton:pressed, QToolButton:checked {{ background: {select}; border-color: {hilite}; }}
+QStatusBar {{ background: {panel}; border-top: 1px solid {line}; color: {muted}; }}
+QStatusBar::item {{ border: 0; }}
+QMenuBar {{ background: {panel}; border: 0; border-bottom: 1px solid {line}; }}
+QMenuBar::item {{ padding: 5px 10px; background: transparent; }}
+QMenuBar::item:selected, QMenu::item:selected {{ background: {select}; color: #FFFFFF; }}
+QMenu {{ background: {panel}; border: 1px solid {line}; padding: 4px; }}
+QMenu::item {{ padding: 5px 22px 5px 20px; border-radius: 3px; }}
+QMenu::separator {{ height: 1px; background: {line}; margin: 4px 8px; }}
+QToolTip {{ background: {raised}; color: {ink}; border: 1px solid {line}; padding: 5px; }}
+QDockWidget {{ color: {muted}; titlebar-close-icon: none; }}
+QDockWidget::title {{ background: {panel}; padding: 6px 8px; border-bottom: 1px solid {line};
+                      text-align: left; }}
+QGroupBox {{ border: 1px solid {line}; border-radius: 4px; margin-top: 9px; padding-top: 7px; }}
+QGroupBox::title {{ subcontrol-origin: margin; left: 9px; padding: 0 4px; color: {muted}; }}
+QTreeWidget, QTreeView, QListWidget, QListView, QTableWidget, QTableView,
+QLineEdit, QTextBrowser, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
+    background: {sunken}; color: {ink}; border: 1px solid {line}; border-radius: 4px;
+    selection-background-color: {select}; selection-color: #FFFFFF;
 }}
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{ padding: 3px 6px; }}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
+    border-color: {hilite};
+}}
+QComboBox::drop-down {{ border: 0; width: 18px; }}
+QComboBox QAbstractItemView {{ background: {panel}; border: 1px solid {line};
+                               selection-background-color: {select}; }}
+QTreeView::item, QListView::item {{ padding: 3px 2px; border-radius: 3px; }}
+QTreeView::item:hover, QListView::item:hover {{ background: {raised}; }}
 QHeaderView::section {{
-    background: {paper}; color: {muted}; border: 0;
-    border-right: 1px solid {line}; border-bottom: 1px solid {line}; padding: 4px 6px;
+    background: {panel}; color: {muted}; border: 0;
+    border-right: 1px solid {line}; border-bottom: 1px solid {line}; padding: 5px 7px;
 }}
-QTabBar::tab {{ background: {paper}; color: {muted}; padding: 6px 14px;
-                border: 1px solid {line}; border-bottom: 0; }}
-QTabBar::tab:selected {{ background: {panel}; color: {ink}; }}
-QPushButton {{ background: {panel}; border: 1px solid {line}; border-radius: 3px;
-               padding: 5px 12px; }}
-QPushButton:hover {{ background: {select}; }}
-QPushButton:disabled {{ color: #A59D8C; }}
-QScrollBar:vertical, QScrollBar:horizontal {{ background: {paper}; border: 0; }}
-QScrollBar::handle {{ background: {line}; border-radius: 4px; min-height: 24px; }}
-QSplitter::handle {{ background: {line}; }}
+QTableView {{ gridline-color: {line}; }}
+QTableCornerButton::section {{ background: {panel}; border: 0; }}
+QTabWidget::pane {{ border: 1px solid {line}; border-radius: 4px; top: -1px; }}
+QTabBar::tab {{ background: transparent; color: {muted}; padding: 7px 16px;
+                border: 1px solid transparent; border-bottom: 0;
+                border-top-left-radius: 4px; border-top-right-radius: 4px; }}
+QTabBar::tab:hover {{ color: {ink}; }}
+QTabBar::tab:selected {{ background: {panel}; color: {ink}; border-color: {line}; }}
+QPushButton {{ background: {panel}; color: {ink}; border: 1px solid {line};
+               border-radius: 4px; padding: 5px 13px; }}
+QPushButton:hover {{ background: {raised}; border-color: {muted}; }}
+QPushButton:pressed {{ background: {select}; }}
+QPushButton:default {{ border-color: {hilite}; }}
+QPushButton:disabled {{ color: {disabled}; border-color: {line}; }}
+QCheckBox, QRadioButton, QLabel {{ color: {ink}; }}
+QCheckBox::indicator, QRadioButton::indicator {{
+    width: 13px; height: 13px; border: 1px solid {muted}; border-radius: 3px;
+    background: {sunken};
+}}
+QRadioButton::indicator {{ border-radius: 7px; }}
+QCheckBox::indicator:checked, QRadioButton::indicator:checked {{
+    background: {hilite}; border-color: {hilite};
+}}
+QScrollBar:vertical {{ background: transparent; border: 0; width: 11px; margin: 0; }}
+QScrollBar:horizontal {{ background: transparent; border: 0; height: 11px; margin: 0; }}
+QScrollBar::handle:vertical, QScrollBar::handle:horizontal {{
+    background: {line}; border: 0; border-radius: 5px;
+    min-height: 28px; min-width: 28px; margin: 1px;
+}}
+QScrollBar::handle:hover {{ background: {muted}; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+QSplitter::handle {{ background: {paper}; }}
+QSplitter::handle:hover {{ background: {hilite}; }}
+QProgressBar {{ background: {sunken}; border: 1px solid {line}; border-radius: 4px;
+                text-align: center; color: {ink}; }}
+QProgressBar::chunk {{ background: {hilite}; border-radius: 3px; }}
 """
 
 
 def stylesheet():
     return STYLESHEET.format(paper=PAPER, panel=PANEL, ink=INK, muted=MUTED,
-                             line=LINE, select=SELECT)
+                             line=LINE, select=SELECT, hilite=HILITE,
+                             raised=RAISED, sunken=SUNKEN, disabled=DISABLED)
 
 
 def apply(app):
