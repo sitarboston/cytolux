@@ -13,21 +13,25 @@ import os
 import pandas as pd
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from . import theme
 from .help_text import WIDGET_TIPS
 from .uncertainty import (DEFAULT_LEVEL, DEFAULT_N, DEFAULT_SIGMA, fragility_report,
                           gate_uncertainty)
 
+# A dark row with a light letter, rather than the pastel-on-white of a light theme: on
+# the dark table a pale fill is a glare patch, and the grade is meant to be read at a
+# glance, not to shout.
 GRADE_BG = {
-    "firm": QtGui.QColor(226, 245, 230),
-    "soft": QtGui.QColor(255, 244, 214),
-    "fragile": QtGui.QColor(253, 226, 226),
-    "unknown": QtGui.QColor(238, 238, 238),
+    "firm": QtGui.QColor(20, 48, 33),
+    "soft": QtGui.QColor(58, 44, 12),
+    "fragile": QtGui.QColor(62, 26, 28),
+    "unknown": QtGui.QColor(38, 42, 48),
 }
 GRADE_FG = {
-    "firm": QtGui.QColor(20, 90, 40),
-    "soft": QtGui.QColor(125, 75, 0),
-    "fragile": QtGui.QColor(145, 25, 25),
-    "unknown": QtGui.QColor(110, 110, 110),
+    "firm": QtGui.QColor(126, 214, 154),
+    "soft": QtGui.QColor(240, 196, 94),
+    "fragile": QtGui.QColor(246, 134, 134),
+    "unknown": QtGui.QColor(154, 160, 171),
 }
 GRADE_NOTE = {
     "firm": "quote it as it stands",
@@ -110,7 +114,7 @@ class UncertaintyDock(QtWidgets.QWidget):
 
         self.note = QtWidgets.QLabel()
         self.note.setWordWrap(True)
-        self.note.setStyleSheet("color: #555;")
+        self.note.setStyleSheet("color: %s;" % theme.MUTED)
         lay.addWidget(self.note)
         self.set_stale()
 

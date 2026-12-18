@@ -19,7 +19,7 @@ from . import __version__
 from . import brand
 from .help_text import MENU_TIPS, TAB_TIPS, WIDGET_TIPS
 from .overlay_ui import OverlayTab
-from .engine import (STATS, Workspace, apply_template, compute_stat, gate_outline, is_scatter,
+from .engine import (STATS, Workspace, apply_template, gate_outline, is_scatter,
                      stat_name, stats_table, template_dict)
 from .stats_ui import AddStatDialog, AnnotateDialog, export_excel, fmt_value
 from .uncertainty_ui import FragilityDialog, UncertaintyDock
@@ -82,14 +82,27 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cur_sample = None
         self.cur_pop = "root"
         self.view = {}            # population path -> (x, y) last used axes
+        self._hist_was = {}       # population path -> the Y channel the histogram replaced
         self.fj_counts = None
         self.dirty = False
         self.settings = settings()
+        # Switching samples is coalesced and the next one is read ahead; see
+        # _sample_changed and _queue_prefetch.
+        self._pending_row = None
+        self._last_row = None
+        self._prefetch_row = None
+        self._switch_timer = QtCore.QTimer(self)
+        self._switch_timer.setSingleShot(True)
+        self._switch_timer.timeout.connect(self._apply_sample_change)
+        self._prefetch_timer = QtCore.QTimer(self)
+        self._prefetch_timer.setSingleShot(True)
+        self._prefetch_timer.timeout.connect(self._prefetch)
         self.setWindowIcon(app_icon())
         self.resize(1400, 900)
         self._build()
         self._update_title()
         self._restore_layout()
+        theme.dark_titlebar(self)   # Windows only; the palette does not reach the frame
 
     # ================================================================== layout
     def _build(self):
@@ -132,6 +145,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.plot.gate_edited.connect(self._gate_edited)
         self.plot.gate_open.connect(self._select_pop)
         self.plot.gate_menu.connect(lambda path, pos: self._pop_menu(path, pos))
+        self.plot.label_moved.connect(self._label_moved)
+        # A drag too small to be a gate used to vanish without comment, so the user drew
+        # it again and again and nothing appeared. Say what happened.
+        self.plot.vb.draw_rejected.connect(lambda why: self.statusBar().showMessage(why, 6000))
         self.cb_x, self.cb_y = QtWidgets.QComboBox(), QtWidgets.QComboBox()
         self.cb_xf_x, self.cb_xf_y = QtWidgets.QComboBox(), QtWidgets.QComboBox()
         for cb in (self.cb_xf_x, self.cb_xf_y):
@@ -288,6 +305,18 @@ class MainWindow(QtWidgets.QMainWindow):
         a.setToolTip(WIDGET_TIPS["next_sample"])
         a.triggered.connect(lambda: self._step_sample(1)); tb.addAction(a)
         tb.addSeparator()
+        # Switching to a histogram and back meant finding the Y combo and picking
+        # [Histogram] out of a list of 23 channels, then finding the channel that was
+        # on Y before. It is a thing you do constantly while setting a positive gate,
+        # so it gets a button and a key.
+        self.act_hist = QtGui.QAction(icon("range"), "Histogram", self, checkable=True)
+        self.act_hist.setShortcut("H")
+        self.act_hist.setToolTip(
+            "Show the X channel as a histogram, and put the Y channel back when you "
+            "turn it off.  [H]")
+        self.act_hist.toggled.connect(self._hist_toggled)
+        tb.addAction(self.act_hist)
+        tb.addSeparator()
         self.act_local = QtGui.QAction(icon("pointer"), "Edit: this sample", self, checkable=True)
         self.act_local.setToolTip("On (FlowJo style): dragging a gate changes it for the current sample only.\n"
                                   "Off: dragging a gate changes it for every sample.  [L]")
@@ -441,6 +470,9 @@ class MainWindow(QtWidgets.QMainWindow):
             row = names.index(keep) if keep in names else 0
             self.sample_list.setCurrentRow(row)
             self._sample_changed(row)
+            # Opening files is not a click-through: draw the first sample at once
+            # rather than after the coalescing window.
+            self.flush_sample_change()
 
     def _filter_samples(self, text):
         """Hide samples that do not match, without disturbing the selection."""
@@ -677,6 +709,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.ws.changed(events=True)
         self._mark()
         self._sample_changed(self.sample_list.currentRow())
+        self.flush_sample_change()
 
     def load_comp_csv(self):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Spillover matrix (CSV, channel names as header)",
@@ -745,8 +778,35 @@ class MainWindow(QtWidgets.QMainWindow):
             self.refresh()
 
     # ================================================================== selection
+    SWITCH_COALESCE_MS = 30    # see _sample_changed
+
     def _sample_changed(self, row):
-        if row < 0 or row >= len(self.ws.samples):
+        """A row was selected. Draw the one that is selected when the dust settles.
+
+        Opening a sample is not free - read the events, walk the gating tree, bin a
+        million points - and Qt delivers one of these for every row the selection
+        passes through. Arrowing down a 96-well plate used to queue ninety-six full
+        redraws and run every one of them, so the plot lagged seconds behind the
+        keyboard and the list kept scrolling after the key was released. Ninety-five
+        of those redraws are of samples nobody asked to see.
+
+        A short window - shorter than a deliberate second click, longer than the gap
+        between two auto-repeated keystrokes - collapses the run into one redraw of
+        the sample the user actually stopped on. A single click still lands inside the
+        window, so it costs 30 ms and feels immediate.
+        """
+        self._pending_row = row
+        self._switch_timer.start(self.SWITCH_COALESCE_MS)
+
+    def flush_sample_change(self):
+        """Draw the pending sample now, if one is waiting."""
+        if self._switch_timer.isActive():
+            self._switch_timer.stop()
+            self._apply_sample_change()
+
+    def _apply_sample_change(self):
+        row = self._pending_row
+        if row is None or row < 0 or row >= len(self.ws.samples):
             self.cur_sample = None
             return
         self.cur_sample = self.ws.samples[row]
@@ -755,6 +815,34 @@ class MainWindow(QtWidgets.QMainWindow):
         self._fill_axes()
         self._fill_tree()
         self.refresh()
+        self._queue_prefetch(row)
+
+    def _queue_prefetch(self, row):
+        """Read and gate the next sample along while nothing else is happening.
+
+        Stepping through a plate is nearly always a walk in one direction, so the next
+        sample is known before it is asked for. Doing that work on an idle timer moves
+        it off the click: by the time the key is pressed the events are in the cache and
+        the switch is a redraw rather than a file read. Only one sample ahead, and only
+        in the direction of travel, so it never competes with the user for long.
+        """
+        step = row - (self._last_row if self._last_row is not None else row - 1)
+        self._last_row = row
+        nxt = row + (1 if step >= 0 else -1)
+        if 0 <= nxt < len(self.ws.samples):
+            self._prefetch_row = nxt
+            self._prefetch_timer.start(120)
+
+    def _prefetch(self):
+        row = self._prefetch_row
+        if row is None or not (0 <= row < len(self.ws.samples)):
+            return
+        if self._switch_timer.isActive():     # the user has moved on; that comes first
+            return
+        try:
+            self.ws.stats(self.ws.samples[row])     # events + masks + counts, all cached
+        except Exception:
+            pass                                    # a prefetch must never raise at the user
 
     def _step_sample(self, d):
         n = self.sample_list.count()
@@ -788,6 +876,45 @@ class MainWindow(QtWidgets.QMainWindow):
             y = next((c for c in chans if c.startswith("SSC-A")), chans[min(1, len(chans) - 1)])
         self._set_axes(x, y)
 
+    def _hist_toggled(self, on):
+        """Y becomes a histogram, or goes back to the channel it was showing.
+
+        The channel is remembered per population, the same way the axes themselves are,
+        so stepping into a child gate and back does not lose it.
+        """
+        if self.cur_sample is None:
+            return
+        x = self.cb_x.currentData()
+        if on:
+            y = self.cb_y.currentData()
+            if y is not None:
+                self._hist_was[self.cur_pop] = y
+            self._set_axes(x, None)
+        else:
+            y = self._hist_was.get(self.cur_pop)
+            chans = self.ws.display_channels(self.cur_sample)
+            if y not in chans:
+                y = next((c for c in chans if c.startswith("SSC-A")),
+                         chans[min(1, len(chans) - 1)])
+            self._set_axes(x, y)
+        self.view[self.cur_pop] = (self.cb_x.currentData(), self.cb_y.currentData())
+        self.refresh()
+
+    def _sync_hist_action(self):
+        """Keep the button in step with the Y combo, however Y was changed."""
+        a = getattr(self, "act_hist", None)
+        if a is None:
+            return
+        y = self.cb_y.currentData()
+        if y is not None:
+            # Remember the last real Y channel however it was chosen, so turning the
+            # histogram off puts back what was there - even when it was switched on
+            # from the combo rather than the button.
+            self._hist_was[self.cur_pop] = y
+        a.blockSignals(True)
+        a.setChecked(y is None)
+        a.blockSignals(False)
+
     def _set_axes(self, x, y):
         for cb, v in ((self.cb_x, x), (self.cb_y, y)):
             cb.blockSignals(True)
@@ -795,6 +922,7 @@ class MainWindow(QtWidgets.QMainWindow):
             cb.setCurrentIndex(max(i, 0))
             cb.blockSignals(False)
         self._sync_xf_widgets()
+        self._sync_hist_action()
 
     def _sync_xf_widgets(self):
         s = self.cur_sample
@@ -813,6 +941,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _axes_changed(self):
         self._sync_xf_widgets()
+        self._sync_hist_action()
         self.view[self.cur_pop] = (self.cb_x.currentData(), self.cb_y.currentData())
         self.refresh()
 
@@ -873,12 +1002,12 @@ class MainWindow(QtWidgets.QMainWindow):
                 it.setToolTip(0, "Gate adjusted for this sample only")
             par.addChild(it)
             items[p["path"]] = it
-        grey = QtGui.QBrush(QtGui.QColor(70, 90, 150))
+        grey = QtGui.QBrush(QtGui.QColor(theme.HILITE))
         for k, d in enumerate(self.ws.stat_defs):
             par = items.get(d["pop"])
             if par is None or d["stat"] in ("Count", "% of parent", "% of total"):
                 continue                       # already shown in the tree's own columns
-            v = compute_stat(self.ws, s, d)
+            v = self.ws.stat_value(s, d)
             name = stat_name(d, self.ws, s).split(" | ", 1)[-1]
             it = QtWidgets.QTreeWidgetItem(["Σ " + name, fmt_value(d["stat"], v), "", ""])
             it.setData(0, QtCore.Qt.UserRole, f"stat:{k}")
@@ -946,6 +1075,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self._pop_menu(path, gpos)
 
     def _pop_menu(self, path, gpos):
+        self._build_pop_menu(path).exec(gpos)
+
+    def _build_pop_menu(self, path):
+        """The gate's menu, built but not shown, so what it offers can be checked."""
         s = self.cur_sample
         m = QtWidgets.QMenu(self)
         m.addAction("Open this population", lambda: self._select_pop(path))
@@ -964,7 +1097,36 @@ class MainWindow(QtWidgets.QMainWindow):
         if g["type"] in ("poly", "ellipse"):
             m.addAction("Convert gate to the current axis scales (to edit on these axes)",
                         lambda: self._convert_gate(path))
-        m.exec(gpos)
+        if self.ws.label_offsets.get(path):
+            m.addSeparator()
+            m.addAction("Put the label back in the middle of the gate",
+                        lambda: self._reset_label(path))
+        return m
+
+    # ================================================================== gate labels
+    def _label_moved(self, path, offset):
+        """A gate label was dragged clear of its gate. Remember where it was put.
+
+        Undoable, and marked as a change so it is saved with the workspace: a plot that
+        has been made readable should stay readable after it is reopened. It does not
+        touch the gate, so no mask and no statistic changes - only the picture.
+        """
+        dx, dy = float(offset[0]), float(offset[1])
+        if abs(dx) < 1e-6 and abs(dy) < 1e-6:
+            self.ws.label_offsets.pop(path, None)
+        else:
+            self.ws.label_offsets[path] = (dx, dy)
+        self.ws.changed(label="Move %s label" % path.rsplit("/", 1)[-1])
+        self._mark()
+        self._sync_undo_actions()
+
+    def _reset_label(self, path):
+        if self.ws.label_offsets.pop(path, None) is None:
+            return
+        self.ws.changed(label="Reset label position")
+        self._mark()
+        self.refresh()
+        self._sync_undo_actions()
 
     def _rename(self, path):
         name, ok = QtWidgets.QInputDialog.getText(self, APP, "New name:", text=path.rsplit("/", 1)[1])
@@ -1235,12 +1397,13 @@ class MainWindow(QtWidgets.QMainWindow):
         lvl = density_levels(H).astype(np.uint8)
         rgba = LUT[lvl]                       # (x, y, 4)
         rgba = np.ascontiguousarray(np.flipud(rgba.transpose(1, 0, 2)))   # rows = y, top = high
-        rgba[rgba[..., 3] == 0] = (255, 255, 255, 255)
+        bg = QtGui.QColor(theme.CANVAS)
+        rgba[rgba[..., 3] == 0] = (bg.red(), bg.green(), bg.blue(), 255)
         qi = QtGui.QImage(rgba.data, bins, bins, 4 * bins, QtGui.QImage.Format_RGBA8888).copy()
         pix = QtGui.QPixmap.fromImage(qi.scaled(size, size, QtCore.Qt.IgnoreAspectRatio, QtCore.Qt.SmoothTransformation))
         p = QtGui.QPainter(pix)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
-        p.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0), 1.3))
+        p.setPen(QtGui.QPen(QtGui.QColor(theme.SCREEN_PLOT["gate"]), 1.3))
         stats = self.ws.stats(s)
         for c in self.ws.children(self.cur_pop):
             g = self.ws.gate_for(c["path"], s.name)
@@ -1253,11 +1416,11 @@ class MainWindow(QtWidgets.QMainWindow):
             if len(inside):
                 cx, cy = inside.mean(0)
                 p.drawText(QtCore.QPointF(cx * size - 18, (1 - cy) * size), f"{stats[c['path']][1]:.1f}%")
-        p.setPen(QtGui.QColor(60, 60, 60))
+        p.setPen(QtGui.QColor(theme.MUTED))
         f = p.font(); f.setPointSize(7); p.setFont(f)
         p.drawText(QtCore.QRectF(2, 2, size - 4, 14), QtCore.Qt.AlignLeft, s.name[-28:])
         p.drawText(QtCore.QRectF(2, size - 14, size - 4, 12), QtCore.Qt.AlignRight, f"n={int(m.sum()):,}")
-        p.setPen(QtGui.QPen(QtGui.QColor(160, 160, 160), 1))
+        p.setPen(QtGui.QPen(QtGui.QColor(theme.LINE), 1))
         p.drawRect(0, 0, size - 1, size - 1)
         p.end()
         return pix
@@ -1282,22 +1445,64 @@ class MainWindow(QtWidgets.QMainWindow):
             self.table.horizontalHeaderItem(len(cols) + j).setToolTip(
                 f"{d['pop']}\n{STATS[d['stat']][1]}\nDouble-click to rename; right-click for options")
         self.table.setVerticalHeaderLabels([s.name for s in self.ws.samples])
-        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        for r, s in enumerate(self.ws.samples):
+            ann = self.ws.annotations.get(s.name, {})
+            for c, col in enumerate(cols):
+                self.table.setItem(r, c, QtWidgets.QTableWidgetItem(str(ann.get(col, ""))))
+        self._fill_stat_cells(defs, len(cols))
+        self.table.resizeColumnsToContents()
+        self.table.horizontalHeader().setMinimumSectionSize(70)
+
+    #: a column of intensity statistics needs the events of every sample, which on a
+    #: plate means reading a gigabyte off disk. Past this many cells to compute, say so
+    #: and let it be stopped.
+    SLOW_TABLE_CELLS = 40
+
+    def _fill_stat_cells(self, defs, first_col):
+        """Put the numbers in, with a way out if there are a lot of them.
+
+        A table of intensity statistics over a 96-well plate took eight seconds with
+        the window frozen and no way to tell whether it had hung. Most of that is gone
+        now the values are cached, but the first pass still has to read every file, so
+        it reports where it has got to and can be stopped. Anything already computed
+        appears at once; a cancelled pass leaves the rest blank rather than wrong, and
+        asks to be finished rather than pretending it is done.
+        """
+        if not defs:
+            return
+        todo = [(r, s, j, d) for r, s in enumerate(self.ws.samples)
+                for j, d in enumerate(defs) if not self.ws.have_stat(s, d)]
+        prog = None
+        if len(todo) > self.SLOW_TABLE_CELLS:
+            prog = QtWidgets.QProgressDialog(
+                "Computing %d statistics…" % len(todo), "Stop", 0, len(self.ws.samples), self)
+            prog.setWindowTitle(APP)
+            prog.setWindowModality(QtCore.Qt.WindowModal)
+            prog.setMinimumDuration(400)
+        stopped = False
+        done_rows = 0
         try:
             for r, s in enumerate(self.ws.samples):
-                ann = self.ws.annotations.get(s.name, {})
-                for c, col in enumerate(cols):
-                    self.table.setItem(r, c, QtWidgets.QTableWidgetItem(str(ann.get(col, ""))))
+                if prog is not None:
+                    prog.setValue(r)
+                    if prog.wasCanceled():
+                        stopped = True
+                        break
                 for j, d in enumerate(defs):
-                    it = QtWidgets.QTableWidgetItem(fmt_value(d["stat"], compute_stat(self.ws, s, d)))
+                    it = QtWidgets.QTableWidgetItem(
+                        fmt_value(d["stat"], self.ws.stat_value(s, d)))
                     it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
                     if d["pop"] != "root" and self.ws.has_override(d["pop"], s.name):
                         f = it.font(); f.setItalic(True); it.setFont(f)
-                    self.table.setItem(r, len(cols) + j, it)
+                    self.table.setItem(r, first_col + j, it)
+                done_rows = r + 1
         finally:
-            QtWidgets.QApplication.restoreOverrideCursor()
-        self.table.resizeColumnsToContents()
-        self.table.horizontalHeader().setMinimumSectionSize(70)
+            if prog is not None:
+                prog.setValue(len(self.ws.samples))
+        if stopped:
+            self.statusBar().showMessage(
+                "Stopped after %d of %d samples. The rest are blank until you come back "
+                "to this tab." % (done_rows, len(self.ws.samples)), 10000)
 
     # ================================================================== statistics
     QUICK_STATS = ["Median", "Mean", "Geometric mean", "SD", "CV", "Robust CV"]
@@ -1526,9 +1731,81 @@ class MainWindow(QtWidgets.QMainWindow):
         rows = sorted({i.row() for i in self.sample_list.selectedIndexes()})
         if not rows:
             return
+        self._build_sample_menu(rows).exec(self.sample_list.viewport().mapToGlobal(pos))
+
+    def _build_sample_menu(self, rows):
+        """What you can do to the samples you have selected, built but not shown."""
         m = QtWidgets.QMenu(self)
-        m.addAction(f"Remove {len(rows)} sample(s) from the workspace", lambda: self._remove_samples(rows))
-        m.exec(self.sample_list.viewport().mapToGlobal(pos))
+        m.setToolTipsVisible(True)
+        self._add_overlay_submenu(m, rows)
+        m.addSeparator()
+        m.addAction("Remove %d sample(s) from the workspace" % len(rows),
+                    lambda: self._remove_samples(rows))
+        return m
+
+    def _add_overlay_submenu(self, menu, rows):
+        """Select the wells, right-click, pick a marker: the curves are on screen.
+
+        Comparing a marker across a dose series or a time course is the commonest thing
+        anyone does with a plate, and until now it meant leaving the sample list, finding
+        the Overlay tab, setting the source to the selection and picking the channel.
+        The samples are already selected when the question is asked, so the question
+        should be answerable where they are.
+        """
+        s = self.cur_sample
+        if s is None:
+            return
+        sub = menu.addMenu("Histogram overlay (%d samples)" % len(rows))
+        sub.setToolTipsVisible(True)
+        pop = "All events" if self.cur_pop == "root" else self.cur_pop.rsplit("/", 1)[1]
+        chans = self.ws.display_channels(s)
+        # The channels on the axes first: on a plate they are nearly always the ones
+        # being compared, and nobody wants to read 23 marker names to find one of them.
+        on_axis = [c for c in (self.cb_x.currentData(), self.cb_y.currentData()) if c]
+        for c in on_axis:
+            act = sub.addAction(self.ws.label(c, s))
+            act.setToolTip("Overlay %s on %s for the selected samples" % (c, pop))
+            act.triggered.connect(lambda _=False, ch=c: self.overlay_samples(rows, ch))
+        if on_axis:
+            sub.addSeparator()
+        for c in chans:
+            if c in on_axis:
+                continue
+            act = sub.addAction(self.ws.label(c, s))
+            act.triggered.connect(lambda _=False, ch=c: self.overlay_samples(rows, ch))
+
+    def overlay_samples(self, rows, channel, stacked=None):
+        """Draw the given rows as curves on one channel, and show them.
+
+        Stacked once there are more than a few, because past about six curves an
+        overlaid plot is a thicket and the drift - which is the whole point of asking -
+        is the one thing you cannot see in it. Either layout is a combo away.
+        """
+        if not rows:
+            return
+        self.sample_list.clearSelection()
+        for r in rows:
+            if 0 <= r < self.sample_list.count():
+                self.sample_list.item(r).setSelected(True)
+        ov = self.overlay
+        ov.refresh_channels()
+        i = ov.cb_channel.findData(channel)
+        if i >= 0:
+            ov.cb_channel.blockSignals(True)
+            ov.cb_channel.setCurrentIndex(i)
+            ov.cb_channel.blockSignals(False)
+        ov.cb_source.blockSignals(True)
+        ov.cb_source.setCurrentIndex(0)          # selected samples, this population
+        ov.cb_source.blockSignals(False)
+        if stacked is None:
+            stacked = len(rows) > self.STACK_ABOVE
+        ov.cb_layout.blockSignals(True)
+        ov.cb_layout.setCurrentIndex(1 if stacked else 0)
+        ov.cb_layout.blockSignals(False)
+        self.tabs.setCurrentIndex(self.TAB_OVERLAY)
+        ov.draw()
+
+    STACK_ABOVE = 6          # more curves than this and overlaid becomes a thicket
 
     def _remove_samples(self, rows):
         names = {self.ws.samples[r].name for r in rows}
@@ -1770,7 +2047,52 @@ def split_argv(args):
     return workspaces, fcs
 
 
+def preflight():
+    """Say what is missing, in the one case where Qt will not.
+
+    Qt 6.5 added a hard dependency on libxcb-cursor to its X11 plugin, and most Linux
+    desktops do not ship it. When it is absent Qt prints
+
+        Could not load the Qt platform plugin "xcb" in "" even though it was found.
+        This application failed to start ... Reinstalling the application may fix this.
+
+    and aborts. It was found, reinstalling does not fix it, and nothing in the message
+    names the library or the package. This machine hit exactly that: a clean checkout,
+    a clean virtual environment, every test passing, and an application that would not
+    open a window. Check for the library first and name it.
+
+    Returns a message to print, or None when there is nothing to say.
+    """
+    if sys.platform != "linux" or os.environ.get("CYTOLUX_SKIP_PREFLIGHT"):
+        return None
+    plat = os.environ.get("QT_QPA_PLATFORM", "")
+    if plat and plat != "xcb":                       # wayland, offscreen, minimal
+        return None
+    if not os.environ.get("DISPLAY"):                # not an X session at all
+        return None
+    import ctypes.util
+    try:
+        ctypes.CDLL("libxcb-cursor.so.0")
+        return None
+    except OSError:
+        pass
+    return (
+        "Cytolux cannot open a window: the system library libxcb-cursor is missing.\n"
+        "Qt 6.5 and later need it for X11, and most Linux installations do not ship it.\n"
+        "\n"
+        "  Debian, Ubuntu, Mint:   sudo apt install libxcb-cursor0\n"
+        "  Fedora, RHEL:           sudo dnf install xcb-util-cursor\n"
+        "  Arch:                   sudo pacman -S xcb-util-cursor\n"
+        "\n"
+        "On Wayland you can instead run:  QT_QPA_PLATFORM=wayland cytolux\n"
+    )
+
+
 def main():
+    trouble = preflight()
+    if trouble:
+        print(trouble, file=sys.stderr)
+        raise SystemExit(1)
     QtWidgets.QApplication.setApplicationName(APP)
     # Must be set before the QApplication exists. Without it Qt rounds a 150% display
     # down to 100% and every plot is drawn at two thirds of the resolution the screen

@@ -17,7 +17,35 @@ set -euo pipefail
 APP_ID="cytolux"
 APP_NAME="Cytolux"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PY="$HOME/miniconda3/envs/flowgate/bin/python"
+# Which interpreter to run under. A single hardcoded conda path was wrong the first
+# time the environment was rebuilt under a different name, and wrong on every machine
+# that never had conda: the installed launcher pointed at a file that did not exist and
+# the application would not start at all, with no clue as to why. Take the first
+# interpreter that can actually import the app, and let CYTOLUX_PYTHON override.
+find_python() {
+    local candidates=(
+        "${CYTOLUX_PYTHON:-}"
+        "$HOME/miniconda3/envs/flowgate/bin/python"
+        "$HOME/venvs/cytolux/bin/python"
+        "$HOME/.venvs/cytolux/bin/python"
+        "$SRC/.venv/bin/python"
+    )
+    local c
+    for c in "${candidates[@]}"; do
+        [[ -n "$c" && -x "$c" ]] || continue
+        if PYTHONNOUSERSITE=1 "$c" -c "import PySide6, pyqtgraph, flowkit" >/dev/null 2>&1; then
+            printf '%s\n' "$c"; return 0
+        fi
+    done
+    for c in python3 python; do
+        if command -v "$c" >/dev/null 2>&1 && \
+           PYTHONNOUSERSITE=1 "$c" -c "import PySide6, pyqtgraph, flowkit" >/dev/null 2>&1; then
+            command -v "$c"; return 0
+        fi
+    done
+    return 1
+}
+PY="$(find_python || true)"
 
 DESKTOP_DIR="$HOME/.local/share/applications"
 ICON_ROOT="$HOME/.local/share/icons/hicolor"
@@ -56,7 +84,26 @@ fi
 echo "Installing $APP_NAME from $SRC"
 
 [[ -f "$SRC/cytolux/app.py" ]] || fail "$SRC does not look like the Cytolux checkout."
-[[ -x "$PY" ]] || fail "Python interpreter not found at $PY. Create the flowgate conda environment first."
+[[ -n "$PY" && -x "$PY" ]] || fail "No Python found with Cytolux's dependencies installed.
+  Make one, then run this again:
+      python3 -m venv \"\$HOME/venvs/cytolux\"
+      \"\$HOME/venvs/cytolux/bin/pip\" install -e \"$SRC\"
+  Or point this script at an interpreter you already have:
+      CYTOLUX_PYTHON=/path/to/python ./install.sh"
+say "Using $PY"
+
+# Qt 6.5+ needs libxcb-cursor for X11 and most desktops do not ship it. Catching it
+# here beats letting the first launch die on Qt's "Reinstalling the application may fix
+# this problem", which names neither the library nor the package.
+if [[ -n "${DISPLAY:-}" ]] && ! "$PY" -c "import ctypes; ctypes.CDLL('libxcb-cursor.so.0')" >/dev/null 2>&1; then
+    echo
+    echo "  WARNING: the system library libxcb-cursor is missing, and Qt needs it for X11."
+    echo "           Cytolux will install, but will not open a window until you add it:"
+    echo "             Debian/Ubuntu/Mint:  sudo apt install libxcb-cursor0"
+    echo "             Fedora/RHEL:         sudo dnf install xcb-util-cursor"
+    echo "             Arch:                sudo pacman -S xcb-util-cursor"
+    echo
+fi
 
 say "Checking that the app imports."
 if ! PYTHONNOUSERSITE=1 "$PY" -c "import cytolux" >/dev/null 2>&1; then

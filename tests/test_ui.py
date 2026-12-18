@@ -4,6 +4,7 @@ import pytest
 
 from cytolux import transforms as tx
 
+
 pytest.importorskip("PySide6")
 T = 262144.0
 
@@ -149,6 +150,9 @@ def win_with_data(win):
     win.cur_sample = s
     win.sample_list.addItem(s.name)
     win.sample_list.setCurrentRow(0)
+    # Selecting a row is coalesced, so that arrowing through a plate redraws once
+    # rather than ninety-six times. A test wants the redraw now.
+    win.flush_sample_change()
     return win, s
 
 
@@ -275,3 +279,91 @@ def test_picking_each_scale_sets_the_transform_it_names(win_with_data):
         w.cb_xf_x.setCurrentIndex(idx)
         got = w.ws.xform("CD4", s)["kind"]
         assert got == kind, "%r gave %r, expected %r" % (w.cb_xf_x.itemText(idx), got, kind)
+
+
+# --- gate labels ---------------------------------------------------------------------
+
+def test_dragging_a_label_is_recorded_in_the_workspace(win_with_data):
+    """The plot reports where a label was dropped; the window is what remembers it."""
+    w, _ = win_with_data
+    w.plot.label_moved.emit("/Cells", (0.2, -0.1))
+    assert w.ws.label_offsets["/Cells"] == pytest.approx((0.2, -0.1))
+    assert w.dirty, "the move was not counted as an unsaved change"
+    assert w.act_undo.isEnabled()
+
+
+def test_putting_a_label_back_clears_the_offset(win_with_data):
+    w, _ = win_with_data
+    w.plot.label_moved.emit("/Cells", (0.2, -0.1))
+    w._reset_label("/Cells")
+    assert "/Cells" not in w.ws.label_offsets
+
+
+def test_dropping_a_label_back_where_it_started_leaves_no_trace(win_with_data):
+    """Nudged and nudged back is not an offset to carry in the file for ever."""
+    w, _ = win_with_data
+    w.plot.label_moved.emit("/Cells", (0.0, 0.0))
+    assert "/Cells" not in w.ws.label_offsets
+
+
+def _menu_texts(w, path):
+    return [a.text() for a in w._build_pop_menu(path).actions()]
+
+
+def test_the_menu_offers_to_put_a_moved_label_back(win_with_data):
+    w, _ = win_with_data
+    w.ws.label_offsets["/Cells"] = (0.2, -0.1)
+    assert any("label back" in t for t in _menu_texts(w, "/Cells"))
+
+
+def test_the_menu_does_not_offer_it_for_a_label_that_has_not_moved(win_with_data):
+    w, _ = win_with_data
+    w.ws.label_offsets.pop("/Cells", None)
+    assert not any("label back" in t for t in _menu_texts(w, "/Cells"))
+
+
+# --- the histogram toggle ------------------------------------------------------------
+# Switching to a histogram and back meant finding [Histogram] in a list of 23 channels
+# and then finding the channel that had been on Y. It is constant while setting a
+# positive gate, so it gets a button and a key.
+
+
+def test_the_histogram_button_puts_the_plot_on_one_axis(win_with_data):
+    w, _ = win_with_data
+    w.act_hist.setChecked(True)
+    assert w.cb_y.currentData() is None, "Y is still showing a channel"
+
+
+def test_turning_it_off_puts_back_the_channel_that_was_there(win_with_data):
+    w, _ = win_with_data
+    w._set_axes("CD4", "CD8")
+    w.act_hist.setChecked(True)
+    w.act_hist.setChecked(False)
+    assert w.cb_y.currentData() == "CD8"
+
+
+def test_the_button_follows_the_combo(win_with_data):
+    """However the Y axis was changed, the button has to say what the plot is showing."""
+    w, _ = win_with_data
+    w._set_axes("CD4", None)
+    assert w.act_hist.isChecked()
+    w._set_axes("CD4", "CD8")
+    assert not w.act_hist.isChecked()
+
+
+def test_a_histogram_chosen_from_the_combo_still_remembers_the_channel(win_with_data):
+    w, _ = win_with_data
+    w._set_axes("CD4", "CD8")
+    from cytolux.app import HIST
+    w.cb_y.setCurrentIndex(w.cb_y.findText(HIST))
+    assert w.act_hist.isChecked()
+    w.act_hist.setChecked(False)
+    assert w.cb_y.currentData() == "CD8"
+
+
+def test_the_histogram_choice_is_kept_per_population(win_with_data):
+    """Stepping into a child gate and back should not lose it."""
+    w, _ = win_with_data
+    w._set_axes("CD4", "CD8")
+    w.act_hist.setChecked(True)
+    assert w.view[w.cur_pop][1] is None

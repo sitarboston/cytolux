@@ -6,11 +6,14 @@ A gated percentage is a count divided by a line somebody drew with a mouse. Cyto
 puts a confidence interval on every one, and says whether the gate or the event count
 is what limits it.
 
-![Cytolux gating a CAR19 product tube from Good et al. 2022, with the Confidence panel open](docs/shots/hero_confidence.png)
+![Cytolux gating a sample from Good et al. 2022, with the Confidence panel open](docs/shots/hero_confidence.png)
 
-*CAR19 product control tube from the public Good et al. 2022 dataset. Right: each
-population's interval, from 200 re-gatings with every boundary moved by about 1% of
-the axis, combined with counting error. Live is the weakest gate here, 63.35% with an interval of 56.15 to 70.55.*
+*`testdata/5019_123.fcs` from the public Good et al. 2022 dataset, gated with the panel
+template in `docs/shots/`. Right: each population's interval, from 60 re-gatings with
+every boundary moved by about 1% of the axis, combined with counting error. Single
+cells is the weakest gate here, 97.40% with an interval of 86.91 to 100.00, and it is
+the gate rather than the event count that limits it. Remake this picture with
+`python -m tools.make_hero_shot`.*
 
 ## Install
 
@@ -26,9 +29,18 @@ Download the file for your platform from the
 Neither the Windows nor the macOS build is code-signed, which is why both warn on
 first launch. Every file has a matching `.sha256`.
 
-**From this source tree instead:** `./install.sh` adds the applications-menu entry,
-the icons, a `cytolux` command and the `.fgw` and `.fcs` file associations. It runs
-the app out of the checkout, so `git pull` updates it. `./install.sh --uninstall` reverses it.
+**From this source tree instead:**
+
+```bash
+python3 -m venv ~/venvs/cytolux
+~/venvs/cytolux/bin/pip install -e .
+./install.sh
+```
+
+`install.sh` adds the applications-menu entry, the icons, a `cytolux` command and the
+`.fgw` and `.fcs` file associations. It runs the app out of the checkout, so `git pull`
+updates it. `./install.sh --uninstall` reverses it. It finds an interpreter that has the
+dependencies; set `CYTOLUX_PYTHON` to choose one yourself.
 
 **Start:** Cytolux in the applications menu, `cytolux [workspace.fgw | fcs_folder]`,
 or `~/cytolux/cytolux.sh`. Press F1 in the app for the quick guide.

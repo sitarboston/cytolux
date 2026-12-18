@@ -30,37 +30,64 @@ NORM_LABEL = {"mode": "% of max", "area": "Density", "count": "Count"}
 MODE_FULL = 100.0            # "% of max" has to run to 100, not to 1
 
 
+CYCLE_LUMA = (118.0, 186.0, 143.0, 167.0)    # see colour()
+
+
 def colour(i):
-    """Okabe-Ito, then the same eight shifted lighter and darker.
+    """Okabe-Ito, then the same eight at other values inside the readable band.
 
     Past eight curves the palette has to repeat something. It repeats the hue and
-    changes the value, so two curves of the same hue are still told apart, and the
-    first eight - the common case - get the palette unaltered.
+    changes the value, so two curves of the same hue are still told apart.
+
+    The value of a repeat is aimed at a luma inside the band rather than scaled by a
+    factor outside it. Scaling by a factor and then clamping is the same thing as not
+    scaling at all for any colour the clamp catches: the dark repeat of grey and plain
+    grey both came out as the same (110, 110, 110), which is two curves in a legend
+    with one colour between them.
     """
-    base = PALETTE[i % len(PALETTE)]
+    base = cap(PALETTE[i % len(PALETTE)])
     cycle = i // len(PALETTE)
     if cycle == 0:
         return base
-    f = (0.55, 1.45, 0.75, 1.25)[(cycle - 1) % 4]
-    return cap(tuple(int(max(0, min(255, round(c * f)))) for c in base))
+    return at_luma(base, CYCLE_LUMA[(cycle - 1) % len(CYCLE_LUMA)])
 
 
-MAX_LUMA = 165.0     # anything paler than this disappears against the cream
+def at_luma(rgb, target):
+    """The same hue at a given luma, without letting any channel clip to white."""
+    r, g, b = rgb
+    luma = 0.299 * r + 0.587 * g + 0.114 * b
+    if luma <= 0:
+        return (int(target),) * 3
+    k = min(target / luma, 255.0 / max(r, g, b, 1))
+    return tuple(int(round(c * k)) for c in (r, g, b))
+
+
+MIN_LUMA = 110.0     # anything darker than this disappears against the dark canvas
+MAX_LUMA = 190.0     # anything paler than this disappears in a figure, on white
 
 
 def cap(rgb):
-    """Darken a colour until it can be read on the page it is drawn on.
+    """Pull a colour into the band that can be read on both papers.
 
-    Lightening a hue is the cheap way to get more of it, and it quietly produces
-    curve labels nobody can read against a cream background. Hue is kept, value is
-    pulled back to where the text holds.
+    These curves are drawn twice: on the dark canvas on screen, and on white in an
+    exported figure. Dark hues vanish into the first and pale ones into the second, and
+    a curve label nobody can read is a curve that may as well not be plotted. Hue is
+    kept and only value is moved, so the palette is still Okabe-Ito and still holds up
+    under the common colour-vision deficiencies - it is only brought into the range
+    where it survives either background.
     """
     r, g, b = rgb
     luma = 0.299 * r + 0.587 * g + 0.114 * b
-    if luma <= MAX_LUMA or luma == 0:
+    if luma == 0:                      # black cannot be scaled into the band
+        return (int(MIN_LUMA),) * 3
+    k = 1.0
+    if luma > MAX_LUMA:
+        k = MAX_LUMA / luma
+    elif luma < MIN_LUMA:
+        k = MIN_LUMA / luma
+    if k == 1.0:
         return (r, g, b)
-    k = MAX_LUMA / luma
-    return tuple(int(round(c * k)) for c in (r, g, b))
+    return tuple(int(min(255, round(c * k))) for c in (r, g, b))
 
 
 class Series:

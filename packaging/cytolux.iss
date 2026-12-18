@@ -23,7 +23,10 @@ AppPublisher={#AppPublisher}
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
-LicenseFile=
+; Inno reads a plain text file here as well as an RTF one, so the repository's own
+; LICENSE is shown as-is rather than being kept in a second copy that can drift. It
+; was empty until 0.3.2, when the project acquired a licence to show.
+LicenseFile=..\LICENSE
 OutputDir=..\installer
 OutputBaseFilename=Cytolux-{#AppVersion}-windows-x64-setup
 SetupIconFile=..\cytolux\icons\cytolux.ico
