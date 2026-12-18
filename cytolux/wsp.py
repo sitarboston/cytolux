@@ -73,7 +73,13 @@ def parse_transforms(sample_el):
         try:
             if kind == "linear":
                 mx = float(_attr(el, "maxRange") or 262144)
-                out[par] = tx.linear(mx)
+                # minRange is not decoration. FlowJo sets it negative whenever the
+                # sample has events below zero, and a gate's coordinates are written
+                # against that axis. Dropping it shifted every gate on the axis by the
+                # offset; on one Stylus workspace FSC-A started at -15799.7, which is
+                # 1.5% of the axis, and no scatter gate in the file matched FlowJo.
+                mn = float(_attr(el, "minRange") or 0)
+                out[par] = tx.linear(mx, mn)
             elif kind == "biex":
                 out[par] = tx.wspbiex(float(_attr(el, "maxRange") or 262144),
                                       width=float(_attr(el, "width") or -10),
@@ -190,7 +196,12 @@ def import_into(ws, wsp_path, ranges=None):
         if fname not in names:
             continue
         per_sample[fname] = {}
-        fj_counts[fname] = {"root": rec["total"]}
+        fj_counts[fname] = {}
+        # FlowJo writes count="-1" for a population it has not calculated. That is a
+        # sentinel, not a number, and comparing against it manufactured differences of
+        # tens of thousands of events out of nowhere - enough to bury the real ones.
+        if rec["total"] >= 0:
+            fj_counts[fname]["root"] = rec["total"]
         for c, spec in rec.get("transforms", {}).items():
             fj_xforms.setdefault(c, spec)
         for p in rec["populations"]:
@@ -202,7 +213,8 @@ def import_into(ws, wsp_path, ranges=None):
                 order.append(p["path"])
                 parents[p["path"]] = (p["parent"], p["name"])
             per_sample[fname][p["path"]] = g
-            fj_counts[fname][p["path"]] = p["count"]
+            if p["count"] >= 0:
+                fj_counts[fname][p["path"]] = p["count"]
     for path in order:
         variants = Counter(json.dumps(per_sample[s][path], sort_keys=True)
                            for s in per_sample if path in per_sample[s])

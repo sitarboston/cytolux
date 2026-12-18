@@ -37,8 +37,23 @@ def _logicle(spec):
     return _logicle_cache[key]
 
 
-def linear(T):
-    return {"kind": "linear", "T": float(T)}
+def linear(T, A=0.0):
+    """A linear axis running from A to T.
+
+    A is almost always zero, and was assumed to be zero until a real FlowJo workspace
+    said otherwise: FlowJo writes `minRange` on a linear axis and sets it negative
+    whenever the sample has events below zero, which on compensated scatter is most of
+    the time. One Stylus workspace had FSC-A on [-15799.7, 1048576]. Reading only
+    `maxRange` put every gate on that axis out by the offset - 1.5% of the axis, and
+    1.5% of a scatter gate is a few hundred cells.
+
+    `A` is left out of the dict when it is zero, so saved workspaces and the transform
+    comparison in same() are unaffected in the ordinary case.
+    """
+    spec = {"kind": "linear", "T": float(T)}
+    if A:
+        spec["A"] = float(A)
+    return spec
 
 
 def log(T, decades=None):
@@ -59,7 +74,8 @@ def apply(spec, x):
     x = np.asarray(x, dtype=float)
     k = spec["kind"]
     if k == "linear":
-        return x / spec["T"]
+        A = spec.get("A", 0.0)
+        return (x - A) / (spec["T"] - A)
     if k == "log":
         lo = math.log10(spec["T"]) - spec["decades"]
         return (np.log10(np.maximum(x, 1e-300)) - lo) / spec["decades"]
@@ -76,7 +92,8 @@ def inverse(spec, y):
     y = np.asarray(y, dtype=float)
     k = spec["kind"]
     if k == "linear":
-        return y * spec["T"]
+        A = spec.get("A", 0.0)
+        return y * (spec["T"] - A) + A
     if k == "log":
         lo = math.log10(spec["T"]) - spec["decades"]
         return 10.0 ** (y * spec["decades"] + lo)
@@ -102,7 +119,10 @@ def convert(value, src, dst):
 def same(a, b):
     if a["kind"] != b["kind"]:
         return False
-    return all(abs(a.get(k, 0) - b.get(k, 0)) < 1e-9 * max(1, abs(a.get(k, 0))) for k in a if k != "kind")
+    # Union of both key sets: comparing only a's keys made a spec that carries an axis
+    # minimum look identical to one that does not.
+    keys = (set(a) | set(b)) - {"kind"}
+    return all(abs(a.get(k, 0) - b.get(k, 0)) < 1e-9 * max(1, abs(a.get(k, 0))) for k in keys)
 
 
 def _fmt(v):
@@ -124,14 +144,18 @@ def ticks(spec):
     T = spec["T"]
     major, minor = [], []
     if k == "linear":
-        step = 10 ** math.floor(math.log10(T / 5))
+        A = spec.get("A", 0.0)
+        span = T - A
+        step = 10 ** math.floor(math.log10(span / 5))
         for m in (1, 2, 5):
-            if T / (step * m) <= 6:
+            if span / (step * m) <= 6:
                 step *= m
                 break
-        v = 0.0
+        # Start at the first round number at or above the axis minimum, so an axis that
+        # begins below zero is still labelled on round values.
+        v = math.ceil(A / step) * step
         while v <= T * 1.0001:
-            major.append((v / T, _fmt(v)))
+            major.append(((v - A) / span, _fmt(v)))
             v += step
         return major, minor
     hi = int(math.floor(math.log10(T)))

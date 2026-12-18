@@ -119,3 +119,58 @@ def test_unknown_kind_raises():
         tx.apply({"kind": "nope", "T": T}, 1.0)
     with pytest.raises(ValueError):
         tx.inverse({"kind": "nope", "T": T}, 0.5)
+
+
+# --- a linear axis that does not start at zero ---------------------------------------
+# FlowJo writes minRange on a linear axis and sets it negative whenever the sample has
+# events below zero, which on compensated scatter is most of the time. Cytolux read only
+# maxRange, so every gate on such an axis was out by the offset. On a real Stylus
+# workspace FSC-A ran from -15799.7, which is 1.5% of the axis, and the scatter gate
+# missed about 150 cells in 8,600 on every sample in the plate.
+
+OFFSET_T, OFFSET_A = 1048576.0, -15799.7063955796
+
+
+def test_an_offset_linear_axis_puts_its_ends_at_zero_and_one():
+    spec = tx.linear(OFFSET_T, OFFSET_A)
+    assert tx.apply(spec, OFFSET_A) == pytest.approx(0.0)
+    assert tx.apply(spec, OFFSET_T) == pytest.approx(1.0)
+
+
+def test_an_offset_linear_axis_round_trips():
+    spec = tx.linear(OFFSET_T, OFFSET_A)
+    raw = np.array([OFFSET_A, -1000.0, 0.0, 1e3, 1e5, OFFSET_T])
+    assert np.allclose(tx.inverse(spec, tx.apply(spec, raw)), raw, rtol=1e-9, atol=1e-6)
+
+
+def test_zero_offset_is_the_plain_linear_axis():
+    """The offset is left out of the dict when it is zero, so saved workspaces written
+    before the axis minimum existed load unchanged."""
+    assert tx.linear(OFFSET_T) == {"kind": "linear", "T": OFFSET_T}
+    assert "A" not in tx.linear(OFFSET_T, 0.0)
+    assert tx.same(tx.linear(OFFSET_T), tx.linear(OFFSET_T, 0.0))
+
+
+def test_an_offset_axis_is_not_the_same_as_one_without():
+    """same() compared only the left-hand spec's keys, so an axis carrying a minimum
+    looked identical to one that did not - and a gate would be drawn on the wrong one."""
+    assert not tx.same(tx.linear(OFFSET_T), tx.linear(OFFSET_T, OFFSET_A))
+    assert not tx.same(tx.linear(OFFSET_T, OFFSET_A), tx.linear(OFFSET_T))
+
+
+def test_the_offset_shifts_a_coordinate_by_the_offset_fraction():
+    """The size of the bug: where zero sits on the axis."""
+    plain = tx.apply(tx.linear(OFFSET_T), 0.0)
+    offset = tx.apply(tx.linear(OFFSET_T, OFFSET_A), 0.0)
+    assert plain == pytest.approx(0.0)
+    assert offset == pytest.approx(-OFFSET_A / (OFFSET_T - OFFSET_A), rel=1e-9)
+    assert offset - plain == pytest.approx(0.0148, abs=0.0005)
+
+
+def test_ticks_on_an_offset_axis_stay_on_round_numbers_and_in_range():
+    major, _ = tx.ticks(tx.linear(OFFSET_T, OFFSET_A))
+    assert major, "an offset axis must still be labelled"
+    positions = [p for p, _ in major]
+    assert all(-0.001 <= p <= 1.001 for p in positions), positions
+    assert all(float(tx.inverse(tx.linear(OFFSET_T, OFFSET_A), p)) >= OFFSET_A - 1
+               for p in positions)
