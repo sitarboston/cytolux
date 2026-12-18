@@ -6,6 +6,12 @@ introduced them, and were never packaged.
 
 ## Unreleased
 
+- The picture on the front page is the application as it looks now, and
+  `tools/make_hero_shot.py` remakes it from the three files in `testdata/` and the panel
+  template beside it. A screenshot goes stale the moment the theme changes, and the
+  first one was cream; this one can be remade in a command, from data that is in the
+  repository, with the caption's numbers printed so they can be corrected rather than
+  guessed at.
 - The Windows title bar is dark too. The application palette stops at the client area:
   the frame and the caption bar are drawn by the desktop window manager from the system
   setting, so on a machine set to light mode the dim theme came up under a white title
