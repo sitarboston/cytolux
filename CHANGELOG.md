@@ -6,6 +6,50 @@ introduced them, and were never packaged.
 
 ## Unreleased
 
+- Select wells, right-click, pick a marker: the curves are on screen. Comparing one
+  marker across a dose series or a time course is the commonest thing anyone does with
+  a plate, and the samples are already selected when the question is asked. More than
+  six samples come up stacked, because past about that an overlaid plot is a thicket
+  and the drift is the one thing it hides.
+- A Histogram button, on H, that puts the X channel on one axis and gives back the Y
+  channel when it is turned off. Getting there meant finding `[Histogram]` in a list of
+  23 channels and then finding the channel that had been on Y.
+- Adding a statistic no longer freezes the window. The table was rebuilt from nothing
+  every time it was shown - on each visit to the tab, each gate edit, each new column -
+  and an intensity statistic over a 96-well plate costs several seconds of reading and
+  gating each time. The values are cached and dropped when a gate, a scale or the
+  compensation changes, so only the first pass does the work: a second view of the same
+  table is now 0.01 s against three seconds. The first pass reports where it has got to
+  and can be stopped.
+- A gate's label can be dragged off the gate, without the gate moving. Reported from
+  the bench: the name and percentage are printed in the middle of the gate, siblings on
+  a crowded plot write over each other, and a singlet gate is thinner than its own
+  label, so the text covered the events the gate was drawn around. The only way to move
+  a label was to move the gate, which is to change the measurement in order to tidy the
+  picture. Clicks still belong to the gate - double-click a label to step into the
+  population, right-click for its menu - and only a drag belongs to the label. Where a
+  label has been put is saved with the workspace, is undoable, and the gate's menu
+  offers to put it back.
+- A label bigger than the gate it names is parked just above it rather than on top of
+  it. That is what keeps the fix above from undoing the narrow-gate fix below: on a
+  singlet gate the label would otherwise be the only thing under the pointer, and the
+  gate could not be grabbed at all.
+- Pseudocolor plots have their colour back. Two causes, both in the density scale. The
+  ramp was five stops with long flat runs, so most of a plot was one undifferentiated
+  blue; it is now seven, a distinct hue every sixth of the range. And the top of the
+  scale was set by the single densest bin, which on a real file is not a population but
+  the column at the end of the axis where every off-scale event is stacked - on an NHP
+  scatter that column is three times denser than the lymphocyte peak, so every actual
+  cell was drawn in the bottom third of the ramp. The scale is now taken from the data
+  with the clipped edge bins left out. No number changes; only which colour a count is
+  drawn in.
+- Clicking from sample to sample keeps up. Three things were making a switch cost more
+  than it needed to: every row the selection passed through got a full redraw, so
+  arrowing down a 96-well plate ran ninety-six of them; gating a sample transformed the
+  same channel once per gate rather than once per tree; and the counts behind the tree,
+  the labels and the toolbar were computed three times for one plot. A switch is now
+  about half the work, the run of them collapses to the sample you stop on, and the next
+  sample along is read while the application is idle.
 - Each curve on the overlay is marked at its median, which is what makes a stack of
   curves answer the question it was drawn to answer: the marks line up into a staircase
   when a population is drifting and into a column when it is not. Comparing peak

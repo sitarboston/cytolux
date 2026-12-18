@@ -348,3 +348,103 @@ def test_handles_are_hidden_in_an_exported_figure(oval, tmp_path):
     assert not img.isNull()
     assert all(h.isVisible() for h in p._handle_items()), \
         "the handles did not come back after the export"
+
+
+# --- how much colour a plot has -----------------------------------------------------
+# "The cells are too faint" from the bench. Two causes, both in density_levels.
+
+
+def _grid(peak, background=4, edge=None, n=64):
+    """A grid with a population in it, and optionally a pile-up at the edge of the axis,
+    which is what an FCS file has where events ran off scale."""
+    H = np.full((n, n), float(background))
+    c = n // 2
+    H[c - 4:c + 4, c - 4:c + 4] = peak
+    if edge:
+        H[-1, :] = edge
+    return H
+
+
+def test_the_scale_is_set_by_the_data_not_by_the_pile_up_at_the_edge():
+    """The densest bin in a real file is usually not a population: it is the column at
+    the end of the axis holding every event that ran off scale. Letting it set the top
+    of the ramp drew every actual cell in the bottom third of the scale, which is one
+    flat blue."""
+    from cytolux.plot import density_levels
+    alone = density_levels(_grid(peak=200), smooth=False)
+    with_pile = density_levels(_grid(peak=200, edge=20000), smooth=False)
+    assert with_pile[32, 32] == pytest.approx(alone[32, 32], rel=0.05), \
+        "the off-scale column pushed the population down the ramp"
+
+
+def test_the_pile_up_is_still_drawn_at_the_top_of_the_ramp():
+    """Rescaled, not hidden: it is real data and the user has to be able to see it."""
+    from cytolux.plot import density_levels
+    lvl = density_levels(_grid(peak=200, edge=20000), smooth=False)
+    assert lvl[-1, 10] == 255
+
+
+def test_a_population_reaches_the_warm_end_of_the_ramp():
+    """A dense population has to come out red, not blue. 255 is red, 1 is the first
+    colour above empty."""
+    from cytolux.plot import density_levels
+    lvl = density_levels(_grid(peak=200), smooth=False)
+    assert lvl[32, 32] > 220
+
+
+def test_the_sparse_background_is_above_the_floor_but_well_below_the_peak():
+    """Sparse events stay visible and stay distinguishable from the dense ones: if the
+    gamma is pushed far enough to make everything bright, everything is one colour."""
+    from cytolux.plot import density_levels
+    lvl = density_levels(_grid(peak=200), smooth=False)
+    assert 1 < lvl[2, 2] < 180
+
+
+def test_an_empty_bin_stays_empty():
+    """Level 0 is the transparent entry in the lookup table: the canvas shows through.
+    If a bin with nothing in it were given a colour, the plot would have a floor of
+    cells that are not there."""
+    from cytolux.plot import density_levels
+    H = _grid(peak=200, background=0)
+    lvl = density_levels(H, smooth=False)
+    assert lvl[2, 2] == 0
+    assert lvl[32, 32] > 0
+
+
+def test_a_grid_with_nothing_in_it_does_not_divide_by_zero():
+    from cytolux.plot import density_levels
+    lvl = density_levels(np.zeros((32, 32)), smooth=False)
+    assert np.all(lvl == 0)
+
+
+def test_the_ramp_runs_through_every_hue_it_promises():
+    """Blue, cyan, green, yellow, orange, red. A ramp that spends two thirds of its
+    length on one hue is the thing being complained about."""
+    from cytolux.plot import LUT
+    hues = {QtGui.QColor(*LUT[i][:3]).hue() // 30 for i in range(1, 256)}
+    assert len(hues) >= 6, "the ramp passes through too few distinct hues"
+    assert QtGui.QColor(*LUT[1][:3]).blue() > 200, "the low end is not blue"
+    assert QtGui.QColor(*LUT[255][:3]).red() > 200, "the high end is not red"
+    assert LUT[0][3] == 0, "an empty bin would be painted"
+
+
+def test_the_clipped_edge_is_left_out_of_the_measurement_at_any_grid_size():
+    """Whether the pile-up is a sixty-fourth of the grid or a thousandth, it is the
+    column the events were clipped onto, and its height means nothing about density."""
+    from cytolux.plot import density_levels
+    for n in (64, 256):
+        alone = density_levels(_grid(peak=200, n=n), smooth=False)
+        piled = density_levels(_grid(peak=200, edge=20000, n=n), smooth=False)
+        c = n // 2
+        assert piled[c, c] == pytest.approx(alone[c, c], rel=0.05), \
+            "the off-scale column set the scale on a %d-bin grid" % n
+
+
+def test_a_grid_that_is_nothing_but_its_edges_still_renders():
+    """Degenerate, but it reaches the display: a gate with every event off scale."""
+    from cytolux.plot import density_levels
+    H = np.zeros((32, 32))
+    H[-1, :] = 500
+    lvl = density_levels(H, smooth=False)
+    assert lvl[-1, 5] == 255
+    assert lvl[5, 5] == 0

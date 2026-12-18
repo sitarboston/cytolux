@@ -141,3 +141,44 @@ def test_opening_a_file_starts_a_clean_history(tmp_path, ws):
     ws.save(str(p))
     back = Workspace.load(str(p))
     assert not back.can_undo, "the file as opened is the baseline, not an edit to undo"
+
+
+# --- label positions ----------------------------------------------------------------
+# Where a gate's label has been dragged to is part of the workspace: it is saved, and
+# it can be taken back, like any other edit.
+
+
+def test_moving_a_label_can_be_undone(ws):
+    ws.label_offsets["/Cells"] = (0.2, -0.1)
+    ws.changed(label="Move Cells label")
+    assert ws.undo_label() == "Move Cells label"
+    ws.undo()
+    assert ws.label_offsets == {}
+
+
+def test_undoing_a_label_move_leaves_the_gate_alone(ws):
+    """A label is part of the picture, not of the measurement, and undoing one must
+    not quietly take a gate edit with it."""
+    gate = dict(ws.pop("/Cells")["gate"])
+    ws.label_offsets["/Cells"] = (0.2, -0.1)
+    ws.changed(label="Move Cells label")
+    ws.undo()
+    assert ws.pop("/Cells")["gate"] == gate
+
+
+def test_a_label_position_survives_a_save_and_reload(ws, tmp_path):
+    ws.label_offsets["/Cells"] = (0.25, -0.15)
+    out = str(tmp_path / "w.fgw")
+    ws.save(out)
+    back = Workspace.load(out)
+    assert back.label_offsets["/Cells"] == pytest.approx((0.25, -0.15))
+
+
+def test_an_old_workspace_without_label_positions_still_opens(ws, tmp_path):
+    import json
+    out = str(tmp_path / "w.fgw")
+    ws.save(out)
+    d = json.load(open(out))
+    del d["label_offsets"]
+    json.dump(d, open(out, "w"))
+    assert Workspace.load(out).label_offsets == {}

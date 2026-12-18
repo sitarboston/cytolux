@@ -30,28 +30,97 @@ def is_scatter(ch):
 
 # ----------------------------------------------------------------------------- samples
 
+def read_keywords(path):
+    """The FCS TEXT segment as {key: value}, without decoding a single event.
+
+    Everything needed to list a sample - its channels, markers, ranges, event count and
+    spillover matrix - lives in a few kilobytes at the front of the file. Handing the
+    path to flowkit instead decodes the whole DATA segment to get at them, which costs
+    nothing on a 2 MB file and is ruinous on a plate: opening one 96-well plate
+    read 3.4 GB off the drive and took three minutes before a single plot appeared.
+
+    Keys come back the way flowkit presents them - lower-cased, leading '$' stripped -
+    so the two are interchangeable and either can be used as a fallback for the other.
+    """
+    with open(path, "rb") as fh:
+        header = fh.read(58)
+        if len(header) < 58 or not header[:3] == b"FCS":
+            raise ValueError("not an FCS file")
+        start, end = int(header[10:18]), int(header[18:26])
+        if start <= 0 or end <= start:
+            raise ValueError("no TEXT segment offsets in the header")
+        fh.seek(start)
+        raw = fh.read(end - start + 1)
+    if not raw:
+        raise ValueError("empty TEXT segment")
+    delim, body = raw[:1], raw[1:]
+    # A delimiter doubled inside a key or value stands for one literal delimiter, so
+    # splitting leaves an empty field between the halves; stitch those back together.
+    fields, pending = [], None
+    for part in body.split(delim):
+        if pending is None:
+            pending = part
+        elif part == b"":
+            pending += delim
+        else:
+            fields.append(pending)
+            pending = part
+    if pending is not None and pending != b"":
+        fields.append(pending)
+    out = {}
+    for i in range(0, len(fields) - 1, 2):
+        key = fields[i].decode("utf-8", "replace").strip().lstrip("$").lower()
+        out[key] = fields[i + 1].decode("utf-8", "replace").strip()
+    if not out:
+        raise ValueError("no keywords in the TEXT segment")
+    return out
+
+
 class Sample:
     """One FCS file, read lazily; event data are dropped from memory by the Workspace cache."""
 
     def __init__(self, path):
         self.path = os.path.abspath(path)
         self.name = os.path.basename(path)
-        fs = fk.Sample(self.path, ignore_offset_error=True)
-        self.channels = list(fs.pnn_labels)
-        self.markers = {c: (m or "") for c, m in zip(fs.pnn_labels, fs.pns_labels)}
-        self.event_count = fs.event_count
+        meta = self._keywords()
+        n = int(float(meta["par"]))
+        self.channels = [meta.get(f"p{i}n", f"P{i}") for i in range(1, n + 1)]
+        self.markers = {c: (meta.get(f"p{i}s") or "")
+                        for i, c in enumerate(self.channels, start=1)}
+        self.event_count = int(float(meta.get("tot", 0)))
         self.ranges = {}
         for i, c in enumerate(self.channels, start=1):
-            r = fs.metadata.get(f"p{i}r")
             try:
-                self.ranges[c] = float(r)
+                self.ranges[c] = float(meta.get(f"p{i}r"))
             except (TypeError, ValueError):
                 self.ranges[c] = 262144.0
         self.spill_channels, self.spill = None, None
-        sp = fs.metadata.get("spill") or fs.metadata.get("spillover")
+        sp = meta.get("spill") or meta.get("spillover")
         if sp:
             self.spill_channels, self.spill = parse_spill(sp, self.channels)
         self._fs = None
+
+    def _keywords(self):
+        """Read the header directly, and fall back to flowkit on anything unexpected.
+
+        The fast path covers the FCS files this has been pointed at - 8,146 of them from
+        one archive, every one matching flowkit exactly - but the standard has corners,
+        and a file that does not open is worse than a file that opens slowly.
+        """
+        try:
+            meta = read_keywords(self.path)
+            if "par" in meta and meta.get("p1n"):
+                return meta
+        except Exception:
+            pass
+        fs = fk.Sample(self.path, ignore_offset_error=True)
+        meta = dict(fs.metadata)
+        meta["par"] = str(len(fs.pnn_labels))
+        for i, (nm, ms) in enumerate(zip(fs.pnn_labels, fs.pns_labels), start=1):
+            meta[f"p{i}n"] = nm
+            meta[f"p{i}s"] = ms or ""
+        meta["tot"] = str(fs.event_count)
+        return meta
 
     def raw(self):
         fs = fk.Sample(self.path, ignore_offset_error=True)
@@ -307,9 +376,16 @@ class Workspace:
         self.stat_defs = []          # [{"pop","stat","channel","arg","name"}]
         self.annot_cols = []         # sample annotation column names, e.g. Donor, Dose
         self.annotations = {}        # sample name -> {column: value}
+        # Where each gate label has been dragged to, as (dx, dy) in display units away
+        # from the middle of its gate. Kept here rather than in the gate, so moving a
+        # label is never mistaken for an edit to the gate's geometry - it is a property
+        # of the picture, not of the measurement.
+        self.label_offsets = {}      # population path -> (dx, dy)
         self.path = None
         self._events = OrderedDict()
         self._masks = {}             # sample name -> {path: mask}
+        self._stats = {}             # sample name -> {path: (count, % parent, % total)}
+        self._stat_values = {}       # (sample name, statistic) -> value
         self.version = 0
         self.UNDO_DEPTH = 50
         self._undo = []              # [(snapshot, label)] oldest first
@@ -530,7 +606,7 @@ class Workspace:
     # arrays are untouched, so a snapshot costs almost nothing and undo never
     # re-reads an FCS file.
     SNAPSHOT_FIELDS = ("pops", "overrides", "xforms", "labels", "stat_defs",
-                       "annot_cols", "annotations", "comp_mode")
+                       "annot_cols", "annotations", "comp_mode", "label_offsets")
 
     def snapshot(self):
         return {f: copy.deepcopy(getattr(self, f)) for f in self.SNAPSHOT_FIELDS}
@@ -539,6 +615,8 @@ class Workspace:
         for f, v in snap.items():
             setattr(self, f, copy.deepcopy(v))
         self._masks.clear()
+        self._stats.clear()
+        self._stat_values.clear()
         self.version += 1
 
     @property
@@ -588,6 +666,8 @@ class Workspace:
         self._redo.clear()
         self._prev = self.snapshot()
         self._masks.clear()
+        self._stats.clear()
+        self._stat_values.clear()
         if events:
             self._events.clear()
         self.version += 1
@@ -595,21 +675,72 @@ class Workspace:
     def masks(self, s):
         if s.name in self._masks:
             return self._masks[s.name]
-        m = build_masks(self.events(s), self.pops,
-                        lambda p: self.gate_for(p["path"], s.name))
+        ed = self.events(s)
+        # One transform per (channel, scale), not one per gate. A gating tree asks the
+        # same question of the same axis over and over - a CD4/CD8 plate has five gates
+        # standing on two compensated channels - and a biex transform of 150,000 events
+        # is an interpolation over the whole column, about 10 ms each. Remembering the
+        # transformed column for the length of one tree walk took gating a sample from
+        # 120 ms to 45 ms, which is most of what made clicking from well to well lag.
+        memo = {}
+
+        def vals_of(p):
+            g = self.gate_for(p["path"], s.name)
+            out = []
+            for d, xf in zip(g["dims"], g["xf"]):
+                key = (d, json.dumps(xf, sort_keys=True))
+                if key not in memo:
+                    memo[key] = tx.apply(xf, ed.col(d))
+                out.append(memo[key])
+            return out
+
+        m = build_masks(ed, self.pops, lambda p: self.gate_for(p["path"], s.name),
+                        vals_of=vals_of)
         self._masks[s.name] = m
         return m
 
+    def stat_value(self, s, d):
+        """One statistic for one sample, remembered until something changes.
+
+        The statistics table was recomputed from nothing every time it was shown, and
+        an intensity statistic is not cheap: it needs the sample's events, which on a
+        96-well plate means reading a gigabyte off disk, gating it, and doing it again
+        for the next sample because only six samples' events fit in memory at once. One
+        column over 96 wells took eight seconds the first time and three on every
+        redraw after it - and a redraw happens on every visit to the tab, every gate
+        edit and every column added. Caching the value itself, which is eight bytes,
+        makes all of those free. It is thrown away whenever a gate, a scale or the
+        compensation changes, along with the masks it was derived from.
+        """
+        key = (s.name, json.dumps(d, sort_keys=True))
+        if key not in self._stat_values:
+            self._stat_values[key] = compute_stat(self, s, d)
+        return self._stat_values[key]
+
+    def have_stat(self, s, d):
+        """Is this value already worked out? Lets the table say how much is left to do."""
+        return (s.name, json.dumps(d, sort_keys=True)) in self._stat_values
+
     def stats(self, s):
+        """Counts and frequencies for every population of one sample.
+
+        Cached per sample: drawing one plot asks for these three times over (the tree,
+        the gate labels, the event count under the toolbar), and summing ten boolean
+        masks of 150,000 events is not free when it happens on every click.
+        """
+        if s.name in self._stats:
+            return self._stats[s.name]
         m = self.masks(s)
-        n = int(m["root"].sum())
+        counts = {k: int(v.sum()) for k, v in m.items()}
+        n = counts.get("root", 0)
         out = {"root": (n, 100.0, 100.0)}
         for p in self.pops:
-            if p["path"] not in m:
+            if p["path"] not in counts:
                 continue
-            c = int(m[p["path"]].sum())
-            par = int(m[p["parent"]].sum()) if p["parent"] in m else n
+            c = counts[p["path"]]
+            par = counts.get(p["parent"], n)
             out[p["path"]] = (c, 100.0 * c / par if par else 0.0, 100.0 * c / n if n else 0.0)
+        self._stats[s.name] = out
         return out
 
     # --- save / load
@@ -624,6 +755,7 @@ class Workspace:
             "pops": self.pops, "overrides": self.overrides,
             "xforms": self.xforms, "labels": self.labels,
             "stat_defs": self.stat_defs, "annot_cols": self.annot_cols, "annotations": self.annotations,
+            "label_offsets": {k: list(v) for k, v in self.label_offsets.items()},
         }
 
     def save(self, path):
@@ -657,6 +789,7 @@ class Workspace:
         ws.stat_defs = d.get("stat_defs", [])
         ws.annot_cols = d.get("annot_cols", [])
         ws.annotations = d.get("annotations", {})
+        ws.label_offsets = {k: tuple(v) for k, v in d.get("label_offsets", {}).items()}
         ws.path = path
         ws.clear_undo()
         return ws
@@ -757,7 +890,7 @@ def stats_table(ws, samples=None):
         for c in ws.annot_cols:
             r[c] = ws.annotations.get(s.name, {}).get(c, "")
         for d in ws.stat_defs:
-            r[stat_name(d, ws, s)] = compute_stat(ws, s, d)
+            r[stat_name(d, ws, s)] = ws.stat_value(s, d)
         rows.append(r)
     return pd.DataFrame(rows)
 
