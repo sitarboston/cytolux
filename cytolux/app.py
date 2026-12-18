@@ -1773,7 +1773,52 @@ def split_argv(args):
     return workspaces, fcs
 
 
+def preflight():
+    """Say what is missing, in the one case where Qt will not.
+
+    Qt 6.5 added a hard dependency on libxcb-cursor to its X11 plugin, and most Linux
+    desktops do not ship it. When it is absent Qt prints
+
+        Could not load the Qt platform plugin "xcb" in "" even though it was found.
+        This application failed to start ... Reinstalling the application may fix this.
+
+    and aborts. It was found, reinstalling does not fix it, and nothing in the message
+    names the library or the package. This machine hit exactly that: a clean checkout,
+    a clean virtual environment, every test passing, and an application that would not
+    open a window. Check for the library first and name it.
+
+    Returns a message to print, or None when there is nothing to say.
+    """
+    if sys.platform != "linux" or os.environ.get("CYTOLUX_SKIP_PREFLIGHT"):
+        return None
+    plat = os.environ.get("QT_QPA_PLATFORM", "")
+    if plat and plat != "xcb":                       # wayland, offscreen, minimal
+        return None
+    if not os.environ.get("DISPLAY"):                # not an X session at all
+        return None
+    import ctypes.util
+    try:
+        ctypes.CDLL("libxcb-cursor.so.0")
+        return None
+    except OSError:
+        pass
+    return (
+        "Cytolux cannot open a window: the system library libxcb-cursor is missing.\n"
+        "Qt 6.5 and later need it for X11, and most Linux installations do not ship it.\n"
+        "\n"
+        "  Debian, Ubuntu, Mint:   sudo apt install libxcb-cursor0\n"
+        "  Fedora, RHEL:           sudo dnf install xcb-util-cursor\n"
+        "  Arch:                   sudo pacman -S xcb-util-cursor\n"
+        "\n"
+        "On Wayland you can instead run:  QT_QPA_PLATFORM=wayland cytolux\n"
+    )
+
+
 def main():
+    trouble = preflight()
+    if trouble:
+        print(trouble, file=sys.stderr)
+        raise SystemExit(1)
     QtWidgets.QApplication.setApplicationName(APP)
     # Must be set before the QApplication exists. Without it Qt rounds a 150% display
     # down to 100% and every plot is drawn at two thirds of the resolution the screen

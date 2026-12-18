@@ -92,6 +92,19 @@ echo "Installing $APP_NAME from $SRC"
       CYTOLUX_PYTHON=/path/to/python ./install.sh"
 say "Using $PY"
 
+# Qt 6.5+ needs libxcb-cursor for X11 and most desktops do not ship it. Catching it
+# here beats letting the first launch die on Qt's "Reinstalling the application may fix
+# this problem", which names neither the library nor the package.
+if [[ -n "${DISPLAY:-}" ]] && ! "$PY" -c "import ctypes; ctypes.CDLL('libxcb-cursor.so.0')" >/dev/null 2>&1; then
+    echo
+    echo "  WARNING: the system library libxcb-cursor is missing, and Qt needs it for X11."
+    echo "           Cytolux will install, but will not open a window until you add it:"
+    echo "             Debian/Ubuntu/Mint:  sudo apt install libxcb-cursor0"
+    echo "             Fedora/RHEL:         sudo dnf install xcb-util-cursor"
+    echo "             Arch:                sudo pacman -S xcb-util-cursor"
+    echo
+fi
+
 say "Checking that the app imports."
 if ! PYTHONNOUSERSITE=1 "$PY" -c "import cytolux" >/dev/null 2>&1; then
     PYTHONNOUSERSITE=1 "$PY" -c "import cytolux" || true

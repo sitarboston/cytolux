@@ -6,6 +6,18 @@ introduced them, and were never packaged.
 
 ## Unreleased
 
+- Cytolux says which library is missing when Qt will not. Qt 6.5 made libxcb-cursor a
+  hard dependency of its X11 plugin and most Linux desktops do not ship it; without it
+  Qt aborts with "Could not load the Qt platform plugin xcb ... Reinstalling the
+  application may fix this problem", which names neither the library nor the package,
+  and reinstalling does not fix it. A clean checkout with a clean virtual environment
+  and a green test suite still would not open a window. The library is now checked at
+  startup and at install time, with the package name for each distribution, and the
+  AppImage carries it: the build step that installs the Qt libraries used to run after
+  PyInstaller, so what shipped was missing the very library the bundle needed. The
+  Linux binary is now started against a real X display in CI, because the offscreen
+  smoke test never loads the plugin and stayed green through a release whose AppImage
+  could not open a window at all.
 - A gate imported from FlowJo lands where FlowJo puts it on an axis that starts below
   zero. FlowJo writes `minRange` on a linear axis and sets it negative whenever the
   sample has events below zero, which on compensated scatter is most of the time, and a
