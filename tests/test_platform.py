@@ -309,3 +309,56 @@ def test_a_grid_of_controls_keeps_its_rows(app):
     assert isinstance(holder, QtWidgets.QScrollArea)
     assert holder.minimumWidth() <= 120
     holder.deleteLater()
+
+
+# --- the Linux library Qt does not name -----------------------------------------------
+# Qt 6.5 added a hard dependency on libxcb-cursor to its X11 plugin, and most Linux
+# desktops do not ship it. Without it Qt aborts with "Could not load the Qt platform
+# plugin xcb ... Reinstalling the application may fix this problem", which names neither
+# the library nor the package, and reinstalling does not fix it. A clean checkout with a
+# clean virtual environment and a green test suite still would not open a window.
+
+def test_preflight_is_quiet_when_there_is_no_x_session(monkeypatch):
+    from cytolux import app as cyapp
+    monkeypatch.setattr(cyapp.sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("CYTOLUX_SKIP_PREFLIGHT", raising=False)
+    assert cyapp.preflight() is None
+
+
+def test_preflight_is_quiet_off_linux(monkeypatch):
+    from cytolux import app as cyapp
+    monkeypatch.setattr(cyapp.sys, "platform", "darwin")
+    assert cyapp.preflight() is None
+
+
+def test_preflight_is_quiet_when_not_using_the_x11_plugin(monkeypatch):
+    """Offscreen and Wayland do not load the xcb plugin, so the library is irrelevant."""
+    from cytolux import app as cyapp
+    monkeypatch.setattr(cyapp.sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.delenv("CYTOLUX_SKIP_PREFLIGHT", raising=False)
+    for plat in ("offscreen", "wayland", "minimal"):
+        monkeypatch.setenv("QT_QPA_PLATFORM", plat)
+        assert cyapp.preflight() is None, plat
+
+
+def test_preflight_names_the_library_and_the_package(monkeypatch):
+    import ctypes
+    from cytolux import app as cyapp
+    monkeypatch.setattr(cyapp.sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "xcb")
+    monkeypatch.delenv("CYTOLUX_SKIP_PREFLIGHT", raising=False)
+
+    def missing(name, *a, **k):
+        if "xcb-cursor" in name:
+            raise OSError(f"{name}: cannot open shared object file")
+        return ctypes.CDLL(name, *a, **k)
+
+    monkeypatch.setattr(ctypes, "CDLL", missing)
+    msg = cyapp.preflight()
+    assert msg and "libxcb-cursor" in msg
+    assert "apt install libxcb-cursor0" in msg
+    assert "dnf install xcb-util-cursor" in msg
+    assert "wayland" in msg.lower(), "offer the way out that needs no root"
