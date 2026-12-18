@@ -6,6 +6,12 @@ introduced them, and were never packaged.
 
 ## Unreleased
 
+- A dim theme throughout, so the plot is the brightest thing in the window rather than
+  the dimmest. Soft charcoals and off-white text rather than black and white: maximum
+  contrast everywhere is its own kind of tiring, and every hard edge in the chrome
+  competes with the data for attention. Text still clears 4.5:1, with tests. Exported
+  figures are unaffected: they are still ink on white, and the whole plot is repainted
+  in the figure palette before the exporter sees it.
 - Cytolux says which library is missing when Qt will not. Qt 6.5 made libxcb-cursor a
   hard dependency of its X11 plugin and most Linux desktops do not ship it; without it
   Qt aborts with "Could not load the Qt platform plugin xcb ... Reinstalling the
