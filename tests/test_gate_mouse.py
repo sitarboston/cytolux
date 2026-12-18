@@ -162,7 +162,9 @@ def test_a_wide_polygon_still_opens_and_moves(make_plot):
     p, _, log = make_plot([WIDE_POLY])
     double_click(p, 0.5, 0.5)
     assert log["opened"] == ["/G0"]
-    drag(p, (0.5, 0.5), (0.55, 0.55))
+    # Off the label, which sits in the middle of a gate this size and is draggable in
+    # its own right; anywhere else inside the gate still takes hold of the gate.
+    drag(p, (0.3, 0.3), (0.35, 0.35))
     assert log["edited"]
 
 
@@ -250,7 +252,7 @@ def test_the_pointer_tool_hands_the_gates_back(make_plot):
     p, _, log = make_plot([WIDE_RECT])
     p.set_tool("rect")
     p.set_tool("pointer")
-    drag(p, (0.5, 0.5), (0.55, 0.5))
+    drag(p, (0.3, 0.3), (0.35, 0.3))
     assert log["edited"], "gates stayed locked after the tool was put down"
 
 

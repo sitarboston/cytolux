@@ -12,28 +12,72 @@ from .engine import find_quads, gate_outline, reexpress_rect
 
 pg.setConfigOptions(antialias=True, imageAxisOrder="col-major")
 
-GATE_PEN = pg.mkPen((0, 0, 0), width=1.6)
-GATE_HOVER = pg.mkPen((220, 30, 30), width=2.2)
-READONLY_PEN = pg.mkPen((90, 90, 90), width=1.4, style=QtCore.Qt.DashLine)
-DRAW_PEN = pg.mkPen((220, 30, 30), width=1.6, style=QtCore.Qt.DashLine)
-CONTOUR_PEN = pg.mkPen((25, 25, 25), width=1.1)
 HANDLE_RADIUS = 7
-HANDLE_PEN = pg.mkPen((200, 35, 35), width=1.6)
-HANDLE_BRUSH = pg.mkBrush(255, 255, 255, 235)
-QUAD_PEN = pg.mkPen((0, 0, 0), width=1.4)
-QUAD_HOVER = pg.mkPen((220, 30, 30), width=2.2)
+
+
+class Palette:
+    """Pens and brushes for one background.
+
+    The plot is drawn twice against two different backgrounds - the dark canvas on
+    screen, and white paper in an exported figure - and a pen that works on one is
+    invisible on the other. Holding them in one object that can be switched, rather
+    than in module constants, is what lets `export_png` repaint the same plot in ink
+    without the rest of the drawing code knowing which background it is on.
+    """
+
+    def __init__(self, figure=False):
+        self.set(figure)
+
+    def set(self, figure=False):
+        c = theme.plot_colors(figure)
+        self.figure = bool(figure)
+        self.colors = c
+        self.gate = pg.mkPen(c["gate"], width=1.8)
+        self.gate_hover = pg.mkPen(c["gate_hover"], width=2.4)
+        self.readonly = pg.mkPen(c["readonly"], width=1.4, style=QtCore.Qt.DashLine)
+        self.draw = pg.mkPen(c["draw"], width=1.6, style=QtCore.Qt.DashLine)
+        self.contour = pg.mkPen(c["contour"], width=1.1)
+        self.handle_pen = pg.mkPen(c["handle_pen"], width=1.6)
+        self.handle_brush = pg.mkBrush(*c["handle_fill"])
+        self.quad = pg.mkPen(c["gate"], width=1.5)
+        self.quad_hover = pg.mkPen(c["gate_hover"], width=2.4)
+        self.axis = pg.mkPen(c["axis"])
+        self.ink = pg.mkColor(c["ink"])
+        self.label_fg = pg.mkColor(c["label_fg"])
+        self.label_bg = pg.mkBrush(*c["label_bg"])
+        self.dots = pg.mkBrush(*c["dots"])
+        self.curve = pg.mkPen(c["curve"], width=1.8)
+        self.curve_fill = pg.mkBrush(*c["curve_fill"])
+        self.range_fill = pg.mkBrush(*(pg.mkColor(c["gate_hover"]).getRgb()[:3] + (46,)))
+        return self
+
+
+PAL = Palette()
 
 
 def pseudocolor_lut():
-    """FlowJo-like pseudocolor: blue -> cyan -> green -> yellow -> red; empty bins transparent."""
-    stops = np.array([0.0, 0.25, 0.5, 0.75, 1.0])
-    cols = np.array([[0, 0, 255], [0, 200, 255], [0, 220, 0], [255, 230, 0], [255, 0, 0]], float)
+    """Pseudocolor density ramp: blue -> cyan -> green -> yellow -> orange -> red.
+
+    FlowJo's ramp is five stops with long flat runs between them, and on a dark canvas
+    that reads as a wash: the lower two thirds of every plot is one undifferentiated
+    blue, so the shoulder of a population - which is the part you are gating on - has
+    no colour of its own. Seven saturated stops put a distinct hue on each sixth of the
+    range, and lifting the dark end off pure blue (62, 86, 255 rather than 0, 0, 255)
+    keeps the sparse events visible against a near-black background instead of sinking
+    into it.
+
+    Empty bins stay fully transparent, so the canvas shows through and an empty plot is
+    the background colour rather than a blue field.
+    """
+    stops = np.array([0.0, 0.16, 0.33, 0.50, 0.66, 0.82, 1.0])
+    cols = np.array([[62, 86, 255], [0, 150, 255], [0, 214, 224], [36, 214, 92],
+                     [168, 230, 36], [255, 186, 28], [238, 36, 48]], float)
     x = np.linspace(0, 1, 256)
     lut = np.zeros((256, 4), np.uint8)
     for c in range(3):
         lut[:, c] = np.interp(x, stops, cols[:, c])
     lut[:, 3] = 255
-    lut[0] = (255, 255, 255, 0)
+    lut[0] = (0, 0, 0, 0)
     return lut
 
 
@@ -133,6 +177,82 @@ class PolyGateROI(pg.PolyLineROI):
             self.sigClicked.emit(self, ev)
 
 
+class GateLabel(pg.TextItem):
+    """A population's name and percentage, movable on its own.
+
+    The label is drawn in the middle of its gate, which is the right place on a plot
+    with one gate and exactly the wrong place on a plot with several. On a crowded
+    scatter the names land on top of one another; on a singlet gate the label is wider
+    than the gate it belongs to and covers the events it is describing. Until now the
+    only way to move a label out of the way was to move the gate, which is to change
+    the measurement in order to tidy the picture - so the labels stayed where they fell
+    and plots went into slide decks unreadable.
+
+    Here the label takes the drag itself and the gate does not move. Clicks are still
+    passed through to the gate: a double-click on a label steps into the population and
+    a right-click opens the gate's menu, because to the eye the label is part of the
+    gate, and only a drag says otherwise.
+
+    The offset is held in display coordinates (the 0..1 of the plot) relative to the
+    gate's own anchor, not as an absolute position, so a label that has been nudged
+    clear of its neighbours stays in the same relation to its gate when the gate is
+    moved, the sample is changed, or the axes are rescaled.
+    """
+
+    def __init__(self, path, text, anchor=(0.5, 0.5)):
+        super().__init__(text, color=PAL.label_fg, anchor=anchor, fill=PAL.label_bg)
+        self.path = path
+        self.home = (0.0, 0.0)
+        self.offset = (0.0, 0.0)
+        self.moved = None          # callback(path, (dx, dy)), set by the plot
+        self.clicked = None        # callback(path, ev)
+        self.setZValue(30)         # above gates and their handles, or it cannot be grabbed
+        self.setAcceptedMouseButtons(QtCore.Qt.LeftButton | QtCore.Qt.RightButton)
+        self.setAcceptHoverEvents(True)
+        self.setCursor(QtCore.Qt.OpenHandCursor)
+        self._from = (0.0, 0.0)
+
+    def place(self, x, y, offset=(0.0, 0.0)):
+        self.home = (float(x), float(y))
+        self.offset = (float(offset[0]), float(offset[1]))
+        self._position()
+
+    def _position(self):
+        self.setPos(self.home[0] + self.offset[0], self.home[1] + self.offset[1])
+
+    def hoverEvent(self, ev):
+        if not ev.isExit() and ev.acceptDrags(QtCore.Qt.LeftButton):
+            self.setCursor(QtCore.Qt.ClosedHandCursor)
+        else:
+            self.setCursor(QtCore.Qt.OpenHandCursor)
+
+    def mouseDragEvent(self, ev):
+        if ev.button() != QtCore.Qt.LeftButton:
+            ev.ignore()
+            return
+        vb = self.getViewBox()
+        if vb is None:
+            ev.ignore()
+            return
+        ev.accept()
+        if ev.isStart():
+            self._from = self.offset
+        p0 = vb.mapSceneToView(ev.buttonDownScenePos())
+        p1 = vb.mapSceneToView(ev.scenePos())
+        self.offset = (self._from[0] + p1.x() - p0.x(), self._from[1] + p1.y() - p0.y())
+        self._position()
+        if ev.isFinish() and self.moved is not None:
+            self.moved(self.path, self.offset)
+
+    def mouseClickEvent(self, ev):
+        """A click is the gate's, not the label's - only a drag belongs to the label."""
+        if self.clicked is None:
+            ev.ignore()
+            return
+        ev.accept()
+        self.clicked(self.path, ev)
+
+
 class GateView(pg.ViewBox):
     """ViewBox that turns mouse gestures into gate shapes when a drawing tool is active."""
 
@@ -181,7 +301,7 @@ class GateView(pg.ViewBox):
                 self._temp = QtWidgets.QGraphicsEllipseItem()
             else:
                 self._temp = QtWidgets.QGraphicsRectItem()
-            self._temp.setPen(DRAW_PEN)
+            self._temp.setPen(PAL.draw)
             self.addItem(self._temp)
         if self._start is None or self._temp is None:
             return
@@ -244,7 +364,7 @@ class GateView(pg.ViewBox):
                     return
             self._poly.append((p.x(), p.y()))
             if self._temp is None:
-                self._temp = pg.PlotCurveItem(pen=DRAW_PEN)
+                self._temp = pg.PlotCurveItem(pen=PAL.draw)
                 self.addItem(self._temp)
             pts = np.array(self._poly)
             self._temp.setData(pts[:, 0], pts[:, 1])
@@ -270,6 +390,7 @@ class GatePlot(pg.PlotWidget):
     gate_edited = QtCore.Signal(str, object)           # path, new gate dict
     gate_open = QtCore.Signal(str)                     # path (double-click / menu)
     gate_menu = QtCore.Signal(str, object)             # path, global pos
+    label_moved = QtCore.Signal(str, object)           # path, (dx, dy) in display units
 
     quad_moved = QtCore.Signal(object, float, float)
 
@@ -279,19 +400,16 @@ class GatePlot(pg.PlotWidget):
         self.ax_y = TransformAxis("left")
         super().__init__(viewBox=self.vb, axisItems={"bottom": self.ax_x, "left": self.ax_y})
         self.setBackground(theme.CANVAS)
-        for ax in (self.ax_x, self.ax_y):
-            ax.setPen(pg.mkPen("k"))
-            ax.setTextPen(pg.mkPen("k"))
         self.getPlotItem().hideButtons()
         self.vb.shape_drawn.connect(self._on_drawn)
         self.image = pg.ImageItem()
         self.image.setLookupTable(LUT)
         self.addItem(self.image)
-        self.scatter = pg.ScatterPlotItem(size=2, pen=None, brush=pg.mkBrush(30, 30, 30, 140))
+        self.scatter = pg.ScatterPlotItem(size=2, pen=None, brush=PAL.dots)
         self.addItem(self.scatter)
-        self.curve = pg.PlotCurveItem(pen=pg.mkPen((40, 40, 120), width=1.5),
-                                      brush=pg.mkBrush(120, 140, 220, 120), fillLevel=0)
+        self.curve = pg.PlotCurveItem(pen=PAL.curve, brush=PAL.curve_fill, fillLevel=0)
         self.addItem(self.curve)
+        self._apply_palette()
         self.setRenderHints(QtGui.QPainter.Antialiasing |
                             QtGui.QPainter.TextAntialiasing |
                             QtGui.QPainter.SmoothPixmapTransform)
@@ -303,6 +421,22 @@ class GatePlot(pg.PlotWidget):
         self.ctx = None
         self.bins_override = None     # set only while exporting at a fixed size
         self.figure_mode = False      # True only while exporting: no editing furniture
+
+    def _apply_palette(self):
+        """Point the canvas, the axes and the shared items at the current palette.
+
+        Called on construction and whenever the palette is switched for an export, so
+        the axis ink follows the paper it is printed on.
+        """
+        self.setBackground(theme.FIGURE if PAL.figure else theme.CANVAS)
+        for ax in (self.ax_x, self.ax_y):
+            ax.setPen(PAL.axis)
+            ax.setTextPen(PAL.axis)
+            ax.setStyle(tickLength=-5)
+        self.getPlotItem().getAxis("left").setTextPen(PAL.axis)
+        self.scatter.setBrush(PAL.dots)
+        self.curve.setPen(PAL.curve)
+        self.curve.setBrush(PAL.curve_fill)
 
     # ------------------------------------------------------------------ resolution
     MIN_BINS, MAX_BINS = 256, 1024
@@ -401,10 +535,10 @@ class GatePlot(pg.PlotWidget):
         return covered
 
     def _add_quad(self, members, cx, cy, stats, swap):
-        vline = pg.InfiniteLine(pos=cx, angle=90, movable=True, pen=QUAD_PEN,
-                                hoverPen=QUAD_HOVER, bounds=[0, 1])
-        hline = pg.InfiniteLine(pos=cy, angle=0, movable=True, pen=QUAD_PEN,
-                                hoverPen=QUAD_HOVER, bounds=[0, 1])
+        vline = pg.InfiniteLine(pos=cx, angle=90, movable=True, pen=PAL.quad,
+                                hoverPen=PAL.quad_hover, bounds=[0, 1])
+        hline = pg.InfiniteLine(pos=cy, angle=0, movable=True, pen=PAL.quad,
+                                hoverPen=PAL.quad_hover, bounds=[0, 1])
         for ln in (vline, hline):
             ln.setZValue(20)
             self.addItem(ln)
@@ -425,13 +559,8 @@ class GatePlot(pg.PlotWidget):
             px = (1 - inset) if sx == "+" else inset
             py = (1 - inset) if sy == "+" else inset
             pct = stats.get(path, (0, 0.0, 0.0))[1]
-            t = pg.TextItem("%s\n%.2f%%" % (_quad_name(path), pct), color=(0, 0, 0),
-                            anchor=(1 if sx == "+" else 0, 0 if sy == "+" else 1),
-                            fill=pg.mkBrush(255, 255, 255, 190))
-            t.setPos(px, py)
-            t.setZValue(21)
-            self.addItem(t)
-            self.gate_items.append(t)
+            self._place_label(path, "%s\n%.2f%%" % (_quad_name(path), pct), px, py,
+                              anchor=(1 if sx == "+" else 0, 0 if sy == "+" else 1))
 
     # ------------------------------------------------------------------ contours
     CONTOUR_BINS = 160          # contours are vector paths; they do not need a fine grid
@@ -484,7 +613,7 @@ class GatePlot(pg.PlotWidget):
         levels = contour_levels(S, self.n_contours)
         scale = QtGui.QTransform().scale(1.0 / n, 1.0 / n).translate(0.5, 0.5)
         for lv in levels:
-            it = pg.IsocurveItem(data=S, level=lv, pen=CONTOUR_PEN)
+            it = pg.IsocurveItem(data=S, level=lv, pen=PAL.contour)
             it.setTransform(scale)
             it.setZValue(5)
             self.addItem(it)
@@ -530,14 +659,54 @@ class GatePlot(pg.PlotWidget):
         # re-applied to the new items or the lock silently lapses.
         self._apply_tool_lock()
 
-    def _label(self, path, stats, x, y):
+    def _label(self, path, stats, x, y, extent=None):
         name = path.rsplit("/", 1)[1]
         pct = stats.get(path, (0, 0.0, 0.0))[1]
-        t = pg.TextItem(f"{name}\n{pct:.2f}%", color=(0, 0, 0), anchor=(0.5, 0.5),
-                        fill=pg.mkBrush(255, 255, 255, 170))
-        t.setPos(x, y)
+        self._place_label(path, f"{name}\n{pct:.2f}%", x, y, extent=extent)
+
+    def label_offset(self, path):
+        """Where this label has been dragged to, relative to its gate."""
+        ws = (self.ctx or {}).get("ws")
+        off = getattr(ws, "label_offsets", {}).get(path) if ws is not None else None
+        return (float(off[0]), float(off[1])) if off else (0.0, 0.0)
+
+    def _place_label(self, path, text, x, y, anchor=(0.5, 0.5), extent=None):
+        t = GateLabel(path, text, anchor=anchor)
+        off = self.label_offset(path)
+        if off == (0.0, 0.0) and extent is not None:
+            off = self._clear_of_gate(t, extent, y)
+        t.place(x, y, off)
+        t.moved = lambda p, off: self.label_moved.emit(p, tuple(off))
+        t.clicked = self._roi_clicked
         self.addItem(t)
         self.gate_items.append(t)
+        return t
+
+    def _clear_of_gate(self, label, extent, y):
+        """Move a label that is bigger than its gate off the top of it.
+
+        Two things go wrong when a label sits in the middle of a gate smaller than the
+        label itself, and a singlet gate is always smaller than the label: the text
+        covers the very events the gate was drawn around, and - because the label has to
+        be above the gate to be grabbable - it covers the only place the gate can be
+        taken hold of, so a narrow gate becomes impossible to move. Parking the label
+        just above the gate it belongs to settles both: the events show, the gate is
+        draggable from the inside again, and the name is still plainly attached to its
+        gate.
+
+        Only the automatic position. A label the user has dragged somewhere stays where
+        they put it.
+        """
+        px, py = self.vb.viewPixelSize()
+        if not (px > 0 and py > 0):
+            return (0.0, 0.0)
+        r = label.boundingRect()          # device pixels: a TextItem ignores the view
+        lw, lh = r.width() * px, r.height() * py
+        if lw <= abs(extent[0]) and lh <= abs(extent[1]):
+            return (0.0, 0.0)             # it fits where it belongs
+        up = abs(extent[1]) / 2 + lh * 0.62
+        # above the gate, unless that would put it off the top of the plot
+        return (0.0, -up if y + up > 0.97 else up)
 
     def _add_range(self, path, g, stats):
         xf = self.ctx["xf_x"]
@@ -545,8 +714,8 @@ class GatePlot(pg.PlotWidget):
         hi = tx.convert(g["max"][0], g["xf"][0], xf)
         lo = -0.05 if lo is None else lo
         hi = 1.05 if hi is None else hi
-        item = pg.LinearRegionItem(values=(lo, hi), brush=pg.mkBrush(255, 80, 80, 40),
-                                   pen=GATE_PEN, movable=True)
+        item = pg.LinearRegionItem(values=(lo, hi), brush=PAL.range_fill,
+                                   pen=PAL.gate, movable=True)
         self.addItem(item)
         self.gate_items.append(item)
 
@@ -564,6 +733,7 @@ class GatePlot(pg.PlotWidget):
         native = tx.same(gx, xf_x) and tx.same(gy, xf_y)
         t = g["type"]
         roi = None
+        ext = None
         if t == "rect":
             gg = reexpress_rect(g, [xf_y, xf_x] if swap else [xf_x, xf_y])
             lo, hi = list(gg["min"]), list(gg["max"])
@@ -574,7 +744,7 @@ class GatePlot(pg.PlotWidget):
             y0 = -0.02 if lo[1] is None else lo[1]
             x1 = 1.02 if hi[0] is None else hi[0]
             y1 = 1.02 if hi[1] is None else hi[1]
-            roi = pg.RectROI((x0, y0), (x1 - x0, y1 - y0), pen=GATE_PEN, hoverPen=GATE_HOVER,
+            roi = pg.RectROI((x0, y0), (x1 - x0, y1 - y0), pen=PAL.gate, hoverPen=PAL.gate_hover,
                              invertible=True)
             for h in ([0, 0], [1, 0], [0, 1]):
                 roi.addScaleHandle(h, [1 - h[0], 1 - h[1]])
@@ -591,11 +761,12 @@ class GatePlot(pg.PlotWidget):
                 ng = dict(g, xf=[xf_y, xf_x] if swap else [xf_x, xf_y], min=mn, max=mx)
                 self.gate_edited.emit(path, ng)
             cx, cy = (max(x0, 0) + min(x1, 1)) / 2, (max(y0, 0) + min(y1, 1)) / 2
+            ext = (min(x1, 1) - max(x0, 0), min(y1, 1) - max(y0, 0))
         elif native and t == "poly":
             v = np.asarray(g["vertices"], float)
             if swap:
                 v = v[:, ::-1]
-            roi = PolyGateROI(v.tolist(), closed=True, pen=GATE_PEN, hoverPen=GATE_HOVER)
+            roi = PolyGateROI(v.tolist(), closed=True, pen=PAL.gate, hoverPen=PAL.gate_hover)
 
             def done(r=roi):
                 pts = [r.mapToParent(p) for p in r.getState()["points"]]
@@ -604,6 +775,7 @@ class GatePlot(pg.PlotWidget):
                     verts = [[b, a] for a, b in verts]
                 self.gate_edited.emit(path, dict(g, vertices=verts))
             cx, cy = v[:, 0].mean(), v[:, 1].mean()
+            ext = span_through(v, cx, cy)
         elif native and t == "ellipse":
             (cx, cy), (a, b), ang = g["center"], g["axes"], g.get("angle", 0.0)
             if swap:
@@ -613,8 +785,8 @@ class GatePlot(pg.PlotWidget):
             # ROI position is its local (0,0) corner, rotated about itself
             px = cx - (a * math.cos(th) - b * math.sin(th))
             py = cy - (a * math.sin(th) + b * math.cos(th))
-            roi = pg.EllipseROI((px, py), (2 * a, 2 * b), angle=ang, pen=GATE_PEN,
-                                hoverPen=GATE_HOVER, removable=False)
+            roi = pg.EllipseROI((px, py), (2 * a, 2 * b), angle=ang, pen=PAL.gate,
+                                hoverPen=PAL.gate_hover, removable=False)
             # pyqtgraph gives an ellipse one corner handle on its bounding box, which is
             # an awkward thing to aim at and scales both axes at once. Four handles on
             # the ellipse itself, at the ends of its two axes, is what you reach for:
@@ -635,6 +807,7 @@ class GatePlot(pg.PlotWidget):
                     C = C[::-1]
                     ANG = 90.0 - ANG
                 self.gate_edited.emit(path, dict(g, center=C, axes=[A, B], angle=ANG))
+            ext = (2 * a, 2 * b) if swap is False else (2 * b, 2 * a)
         if roi is not None:
             roi.sigRegionChangeFinished.connect(done)
             roi.setAcceptedMouseButtons(QtCore.Qt.LeftButton | QtCore.Qt.RightButton)
@@ -647,14 +820,15 @@ class GatePlot(pg.PlotWidget):
         else:
             # drawn on other axes (e.g. a FlowJo polygon on linear, viewed on biex): true outline, read-only
             pts = gate_outline(g, xf_x, xf_y, swap=swap)
-            c = pg.PlotCurveItem(pts[:, 0], pts[:, 1], pen=READONLY_PEN)
+            c = pg.PlotCurveItem(pts[:, 0], pts[:, 1], pen=PAL.readonly)
             c.setToolTip("Gate drawn on different axis scales. Switch the axes to match it, "
                          "or right-click the gate in the tree to convert it, to edit.")
             self.addItem(c)
             self.gate_items.append(c)
             inside = pts[(pts[:, 0] >= 0) & (pts[:, 0] <= 1) & (pts[:, 1] >= 0) & (pts[:, 1] <= 1)]
             cx, cy = (inside.mean(0) if len(inside) else (0.5, 0.5))
-        self._label(path, stats, cx, cy)
+            ext = ((pts[:, 0].max() - pts[:, 0].min()), (pts[:, 1].max() - pts[:, 1].min()))
+        self._label(path, stats, cx, cy, extent=ext)
 
     @staticmethod
     def _style_handles(roi):
@@ -681,9 +855,9 @@ class GatePlot(pg.PlotWidget):
         radius = HANDLE_RADIUS if side is None else max(3, min(HANDLE_RADIUS, side / 4))
         for h in roi.getHandles():
             h.radius = radius
-            h.pen = HANDLE_PEN
-            h.currentPen = HANDLE_PEN
-            h.brush = HANDLE_BRUSH
+            h.pen = PAL.handle_pen
+            h.currentPen = PAL.handle_pen
+            h.brush = PAL.handle_brush
             h.buildPath()
             h.update()
 
@@ -726,6 +900,13 @@ class GatePlot(pg.PlotWidget):
                     h.setAcceptedMouseButtons(QtCore.Qt.NoButton if locked
                                               else h._cytolux_buttons)
                     h.setVisible(not locked)
+            elif isinstance(it, GateLabel):
+                # A label sits above everything, so if it kept the mouse it would be a
+                # hole in the plot you cannot draw a gate through.
+                it.setAcceptedMouseButtons(
+                    QtCore.Qt.NoButton if locked
+                    else QtCore.Qt.LeftButton | QtCore.Qt.RightButton)
+                it.setAcceptHoverEvents(not locked)
             elif isinstance(it, (pg.InfiniteLine, pg.LinearRegionItem)):
                 if not hasattr(it, "_cytolux_movable"):
                     it._cytolux_movable = it.movable
@@ -743,6 +924,11 @@ class GatePlot(pg.PlotWidget):
         axes lose their detector prefixes, so what lands in the file is a figure rather
         than a picture of the application.
 
+        It also repaints in ink on white. The screen palette is built for a dark canvas,
+        where the gate outlines and the labels are near-white; printed on a figure's
+        white paper those are nothing at all, so the whole plot is drawn again from
+        `theme.FIGURE_PLOT` before the exporter sees it.
+
         The density grid is recomputed at the export size first. Without that, enlarging
         the picture only enlarges the blocks: the resolution of a density plot is the
         resolution of the grid it was binned on, not the size of the canvas it is
@@ -754,7 +940,8 @@ class GatePlot(pg.PlotWidget):
         try:
             self.bins_override = int(min(2048, max(self.MIN_BINS, width)))
             self.figure_mode = bool(figure)
-            self.setBackground(theme.FIGURE if self.figure_mode else theme.CANVAS)
+            PAL.set(self.figure_mode)
+            self._apply_palette()
             if self.ctx is not None:
                 self.show_population(self.ctx)
             if self.figure_mode:
@@ -767,7 +954,8 @@ class GatePlot(pg.PlotWidget):
             ex.export(path)
         finally:
             self.bins_override, self.figure_mode = old, old_fig
-            self.setBackground(theme.CANVAS)
+            PAL.set(old_fig)
+            self._apply_palette()
             if self.ctx is not None:
                 self.show_population(self.ctx)
         img = QtGui.QImage(path)
@@ -782,6 +970,36 @@ class GatePlot(pg.PlotWidget):
                 img.setText(k, v)
             img.save(path)
         return path
+
+
+def span_through(v, cx, cy):
+    """How much room a polygon has at (cx, cy): the width and height of the gate there.
+
+    The bounding box is the wrong measure and wrong in the direction that matters. A
+    singlet gate is a band half the plot wide and half the plot tall whose inside is
+    thirty pixels thick, so by its box it has room for any label and in fact has room
+    for none. Measuring the chords through the point - how far the gate reaches left and
+    right of it, and above and below it - gives the space actually available, which is
+    what decides whether a label can sit there without covering the gate.
+    """
+    v = np.asarray(v, float)
+    def chord(axis, at_other, at_self):
+        a, b = v[:, axis], v[:, 1 - axis]
+        n = len(v)
+        cuts = []
+        for i in range(n):
+            j = (i + 1) % n
+            b0, b1 = b[i], b[j]
+            if (b0 > at_other) == (b1 > at_other):
+                continue                       # this edge does not cross the line
+            t = (at_other - b0) / (b1 - b0)
+            cuts.append(a[i] + t * (a[j] - a[i]))
+        below = [c for c in cuts if c <= at_self]
+        above = [c for c in cuts if c >= at_self]
+        if not below or not above:
+            return 0.0
+        return min(above) - max(below)
+    return (chord(0, cy, cx), chord(1, cx, cy))
 
 
 def _quad_name(path):
@@ -818,18 +1036,70 @@ def contour_levels(S, n=8):
     return sorted(out)
 
 
+GAMMA = 0.8          # see density_levels
+TOP_PERCENTILE = 99.5
+
+
 def density_levels(H, smooth=True):
     """Colour levels 0..255 (0 = empty). Smoothed where events are dense; every occupied bin
-    stays visible, and lone events stay small dots instead of smoothed blobs."""
+    stays visible, and lone events stay small dots instead of smoothed blobs.
+
+    Two things decide how much colour a plot has, and both were set wrongly.
+
+    The scale was pinned to the single densest bin. On a real file that bin is almost
+    never a population: it is the pile-up at the edge of the axis, where every event
+    that ran off scale is stacked into one column. On an NHP scatter plot that column
+    is three times denser than the lymphocyte peak, so it took the whole top of the
+    ramp and left the actual cells - every population in the file - drawn in the bottom
+    third, which is one flat blue.
+
+    So the top of the ramp is taken from the data and not from the clipping. The edge
+    bins are left out of the measurement: events beyond the axis were clipped onto them
+    on the way in, so they are known to be a mixture of cells and everything that ran
+    off scale, and they are the one place in the grid whose height means nothing. Of
+    what remains, the 99.5th percentile of the occupied bins sets the top, which leaves
+    a half-percent of genuinely dense bins to saturate - the core of a population, which
+    should be at the end of the ramp. The pile-up still shows, drawn at the top of the
+    scale instead of defining it.
+
+    The level is then the log of the count, which is right - a cytometry population
+    spans three or four orders of magnitude of density and a linear ramp shows only the
+    peak - but log of a count is bottom-weighted, so the gamma reaches into the crowd
+    at the low end and spreads it across cyan and green. That is what makes a shoulder
+    visible.
+
+    Neither changes a number. They change which colour a given count is drawn in.
+    """
     S = _smooth2d(H) if smooth else H
     img = np.log1p(S)
-    mx = img.max() if img.size and img.max() > 0 else 1
+    mx = _top_level(img, H)
     show = (H > 0) | (S > 0.35)
-    return np.where(show, 1 + 254 * img / mx, 0)
+    return np.where(show, 1 + 254 * np.clip(img / mx, 0, 1) ** GAMMA, 0)
 
 
-def _smooth2d(H, sigma=None):
+def _top_level(img, H):
+    """The value that should come out red: the busiest real bin, ignoring the clipping."""
+    inner_img, inner_H = img[1:-1, 1:-1], H[1:-1, 1:-1]
+    for a, b in ((inner_img, inner_H), (img, H)):
+        occupied = a[b > 0]
+        if occupied.size:
+            mx = float(np.percentile(occupied, TOP_PERCENTILE))
+            if mx > 0:
+                return mx
+    return max(float(img.max()), 1.0)
+
+
+def _smooth2d(H, sigma=None, truncate=2.5):
+    """Gaussian blur of the density grid.
+
+    Single precision and a kernel truncated at 2.5 sigma rather than scipy's default 4:
+    the grid is 1024 bins across on a large window, and at the default this one call was
+    the largest single cost in redrawing a plot - about 40 ms of every sample switch,
+    paid again on every gate edit. A 2.5-sigma kernel carries 98.8% of the weight, and
+    the difference it makes to a density image is below one level of 255.
+    """
     from scipy.ndimage import gaussian_filter
     if sigma is None:
         sigma = 1.6 * H.shape[0] / 256
-    return gaussian_filter(H, sigma=sigma, mode="nearest")
+    return gaussian_filter(np.asarray(H, dtype=np.float32), sigma=sigma,
+                           mode="nearest", truncate=truncate)
