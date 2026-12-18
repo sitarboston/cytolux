@@ -26,6 +26,8 @@ for publication goes on plain white with black ink, whatever the screen shows, b
 that is what journals take - so everything drawn on the canvas takes its colour from
 `plot_colors(figure)` rather than from a constant.
 """
+import sys
+
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -229,10 +231,85 @@ def stylesheet():
 
 
 def apply(app):
-    """Dress the whole application. Call once, before the main window is built."""
+    """Dress the whole application. Call once, before the main window is built.
+
+    Fusion, explicitly, on every platform. Windows' own style draws most of its widgets
+    from the operating system theme rather than from the palette, so a dark palette
+    under it comes out as dark text on dark controls in places and light-on-light in
+    others. Fusion draws everything from the palette, which is the only way this theme
+    reaches all three platforms from one set of colours.
+    """
     app.setStyle(QtWidgets.QStyleFactory.create("Fusion"))
     app.setPalette(palette())
     app.setStyleSheet(stylesheet())
+    _watch_windows(app)
+
+
+# DWMWA_USE_IMMERSIVE_DARK_MODE. 20 from Windows 10 1903 on; the same thing was 19 in
+# 1809, and Microsoft renumbered it without saying so.
+_DWM_DARK_MODE = (20, 19)
+
+
+def dark_titlebar(widget):
+    """Make a window's title bar match the theme. Windows only; a no-op elsewhere.
+
+    The application palette stops at the client area. On Windows the frame and the
+    caption bar are drawn by the desktop window manager from the system setting, so a
+    machine set to light mode gave Cytolux a white title bar above a charcoal window -
+    the one part of the window the theme could not reach, and the part at the top of it.
+    Qt exposes no API for this, so it is DWM's own attribute set on the native handle.
+
+    macOS needs nothing: it takes the caption from the window's background. Linux is
+    the desktop's business and there is no portable way to ask.
+
+    Returns True when the title bar was set, and False anywhere it was not - another
+    platform, or a Windows build older than 10 1809, which simply has no dark caption.
+    """
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    if not widget.isWindow():
+        return False
+    hwnd = int(widget.winId())
+    if not hwnd:
+        return False
+    for attr in _DWM_DARK_MODE:
+        on = ctypes.c_int(1)
+        try:
+            failed = ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                ctypes.c_void_p(hwnd), ctypes.c_int(attr),
+                ctypes.byref(on), ctypes.sizeof(on))
+        except (AttributeError, OSError):
+            return False
+        if failed == 0:
+            return True
+    return False
+
+
+class _WindowWatcher(QtCore.QObject):
+    """Catch every window as it is first shown, and darken its title bar.
+
+    Doing it in MainWindow would leave every dialog - the spillover matrix, the
+    statistics builder, the help window - with a white caption bar in a dark
+    application, and there are a dozen of them.
+    """
+
+    def eventFilter(self, obj, ev):
+        if (ev.type() == QtCore.QEvent.Show and isinstance(obj, QtWidgets.QWidget)
+                and obj.isWindow()):
+            dark_titlebar(obj)
+        return False
+
+
+_watcher = None
+
+
+def _watch_windows(app):
+    global _watcher
+    if sys.platform != "win32" or _watcher is not None:
+        return
+    _watcher = _WindowWatcher(app)
+    app.installEventFilter(_watcher)
 
 
 class FlowLayout(QtWidgets.QLayout):

@@ -6,6 +6,17 @@ introduced them, and were never packaged.
 
 ## Unreleased
 
+- The Windows title bar is dark too. The application palette stops at the client area:
+  the frame and the caption bar are drawn by the desktop window manager from the system
+  setting, so on a machine set to light mode the dim theme came up under a white title
+  bar - the one part of the window the theme could not reach, and the part at the top of
+  it. Every window gets it, not only the main one, because a dozen dialogs would
+  otherwise keep white caption bars. macOS needs nothing; Linux is the desktop's own
+  business.
+- The Windows build is started with a real window in CI, and the installer shows the
+  licence. The smoke test runs offscreen, which never loads the windows platform plugin,
+  so nothing in the pipeline had ever opened a window on Windows - the same gap that let
+  an AppImage ship that could not open one at all.
 - Select wells, right-click, pick a marker: the curves are on screen. Comparing one
   marker across a dose series or a time course is the commonest thing anyone does with
   a plate, and the samples are already selected when the question is asked. More than

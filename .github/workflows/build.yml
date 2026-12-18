@@ -117,6 +117,17 @@ jobs:
             ./dist/Cytolux/Cytolux
           fi
 
+      - name: The Windows binary must open a real window
+        if: runner.os == 'Windows'
+        shell: cmd
+        # Same reason as the X11 step below: the smoke test above runs offscreen and
+        # never loads the windows platform plugin, so nothing in CI had ever opened a
+        # real window on Windows. The runner has an interactive desktop session, so the
+        # ordinary plugin works here with no virtual display.
+        env:
+          CYTOLUX_SELFTEST: "1"
+        run: dist\Cytolux\Cytolux.exe
+
       - name: The Linux binary must open a real X11 window
         if: runner.os == 'Linux'
         # The offscreen smoke test above never loads the xcb plugin, so it stayed green
