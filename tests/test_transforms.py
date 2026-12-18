@@ -174,3 +174,29 @@ def test_ticks_on_an_offset_axis_stay_on_round_numbers_and_in_range():
     assert all(-0.001 <= p <= 1.001 for p in positions), positions
     assert all(float(tx.inverse(tx.linear(OFFSET_T, OFFSET_A), p)) >= OFFSET_A - 1
                for p in positions)
+
+
+# --- how many numbers end up down the side of a plot --------------------------------
+
+@pytest.mark.parametrize("top", [330.0, 7.0, 66.0, 1234.0, 262144.0, 1048576.0,
+                                 1.0, 0.5, 99999.0])
+def test_a_linear_axis_is_never_crowded_with_labels(top):
+    """Six labels is a readable axis; thirty-four is a column of numbers. The count
+    axis of a histogram is whatever the tallest bin happens to be, so this has to hold
+    for any number, not just for round ones."""
+    major, _ = tx.ticks(tx.linear(top))
+    assert 2 <= len(major) <= 7, "%g gave %d labels" % (top, len(major))
+
+
+def test_the_labels_are_still_round_numbers():
+    major, _ = tx.ticks(tx.linear(330.0))
+    values = [float(lab.replace("K", "e3").replace("M", "e6")) for _, lab in major]
+    step = values[1] - values[0]
+    assert step in (50.0, 100.0), "the spacing is not a round number: %g" % step
+    assert all(v % step == 0 for v in values)
+
+
+def test_the_labels_span_the_axis():
+    major, _ = tx.ticks(tx.linear(330.0))
+    assert major[0][0] == pytest.approx(0.0, abs=0.001), "nothing is labelled at the bottom"
+    assert major[-1][0] > 0.8, "the top of the axis is unlabelled"
