@@ -146,8 +146,14 @@ def ticks(spec):
     if k == "linear":
         A = spec.get("A", 0.0)
         span = T - A
+        # 1, 2 or 5 times a power of ten, whichever first gets the axis down to six
+        # labels. The 10 on the end is not decoration: flooring the logarithm can land a
+        # whole decade low, and with only 1, 2 and 5 to try the loop would then fall out
+        # having changed nothing. A histogram of a gated population counting to 330
+        # came out labelled every 10 - thirty-four numbers stacked up the side of the
+        # plot - which is how this was found.
         step = 10 ** math.floor(math.log10(span / 5))
-        for m in (1, 2, 5):
+        for m in (1, 2, 5, 10):
             if span / (step * m) <= 6:
                 step *= m
                 break

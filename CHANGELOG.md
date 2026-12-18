@@ -6,6 +6,10 @@ introduced them, and were never packaged.
 
 ## Unreleased
 
+- A linear axis is no longer crowded with labels. Flooring the logarithm can land a
+  decade low, and with only 1, 2 and 5 to try, the spacing loop would fall out having
+  changed nothing: a histogram counting to 330 was labelled every 10, thirty-four
+  numbers stacked up the side of the plot.
 - A dim theme throughout, so the plot is the brightest thing in the window rather than
   the dimmest. Soft charcoals and off-white text rather than black and white: maximum
   contrast everywhere is its own kind of tiring, and every hard edge in the chrome
