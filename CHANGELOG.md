@@ -6,6 +6,14 @@ introduced them, and were never packaged.
 
 ## Unreleased
 
+- Each curve on the overlay is marked at its median, which is what makes a stack of
+  curves answer the question it was drawn to answer: the marks line up into a staircase
+  when a population is drifting and into a column when it is not. Comparing peak
+  positions by eye across eight curves is guesswork - the eye goes to the tallest
+  curve, not to the one that moved.
+- The overlay's colours are picked for a dark canvas and stay distinct to the
+  twenty-fourth curve. Scaling a colour towards a luminance and then clamping had made
+  the grey base and its own dark variant come out identical.
 - A linear axis is no longer crowded with labels. Flooring the logarithm can land a
   decade low, and with only 1, 2 and 5 to try, the spacing loop would fall out having
   changed nothing: a histogram counting to 330 was labelled every 10, thirty-four

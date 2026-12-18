@@ -30,6 +30,9 @@ TIPS = {
               "page, which stays readable past about six curves.",
     "fill": "Shade under each curve. Helps with two or three, crowds the picture "
             "with ten.",
+    "med": "Mark each curve's median. Stacked, the line of marks is the drift: a "
+           "population moving across a dose series shows as a staircase, and one "
+           "that is not moving shows as a column.",
     "draw": "Redraw from the current samples, gates and transforms.",
     "export": "Save at 300 dpi, on white, with no interface colour in the figure.",
 }
@@ -53,8 +56,10 @@ class OverlayTab(QtWidgets.QWidget):
         self.cb_norm.addItems(["Normalise to mode", "Normalise to area", "Raw count"])
         self.cb_layout = QtWidgets.QComboBox(); self.cb_layout.addItems(["Overlaid", "Stacked"])
         self.chk_fill = QtWidgets.QCheckBox("Fill"); self.chk_fill.setChecked(True)
+        self.chk_med = QtWidgets.QCheckBox("Medians"); self.chk_med.setChecked(True)
         for w, k in ((self.cb_channel, "channel"), (self.cb_source, "source"),
-                     (self.cb_norm, "norm"), (self.cb_layout, "layout"), (self.chk_fill, "fill")):
+                     (self.cb_norm, "norm"), (self.cb_layout, "layout"),
+                     (self.chk_fill, "fill"), (self.chk_med, "med")):
             w.setToolTip(TIPS[k])
         self.btn_draw = QtWidgets.QPushButton("Draw"); self.btn_draw.setToolTip(TIPS["draw"])
         self.btn_export = QtWidgets.QPushButton("Export figure…")
@@ -64,20 +69,20 @@ class OverlayTab(QtWidgets.QWidget):
         for w in (self.cb_channel, self.cb_source, self.cb_norm, self.cb_layout):
             w.currentIndexChanged.connect(self._auto)
         self.chk_fill.toggled.connect(self._auto)
+        self.chk_med.toggled.connect(self._auto)
 
         self.ax_x = TransformAxis("bottom")
         self.plot = pg.PlotWidget(axisItems={"bottom": self.ax_x})
-        self.plot.setBackground(theme.CANVAS)
         self.plot.setMenuEnabled(False)
-        for ax in ("bottom", "left"):
-            a = self.plot.getPlotItem().getAxis(ax)
-            a.setPen(pg.mkPen("k")); a.setTextPen(pg.mkPen("k"))
+        self.figure_mode = False
+        self._paper(theme.CANVAS, theme.SCREEN_PLOT["axis"])
         self.plot.getPlotItem().getViewBox().setMouseEnabled(x=True, y=False)
         self.note = QtWidgets.QLabel(); self.note.setWordWrap(True)
 
         row = QtWidgets.QHBoxLayout()
         for w in (QtWidgets.QLabel("Channel"), self.cb_channel, self.cb_source,
-                  self.cb_norm, self.cb_layout, self.chk_fill, self.btn_draw):
+                  self.cb_norm, self.cb_layout, self.chk_fill, self.chk_med,
+                  self.btn_draw):
             row.addWidget(w)
         row.addStretch(1)
         row.addWidget(self.btn_export)
@@ -85,6 +90,13 @@ class OverlayTab(QtWidgets.QWidget):
         lay.addWidget(theme.control_row(row))
         lay.addWidget(self.note)
         lay.addWidget(self.plot, 1)
+
+    def _paper(self, background, ink):
+        self.plot.setBackground(background)
+        for ax in ("bottom", "left"):
+            a = self.plot.getPlotItem().getAxis(ax)
+            a.setPen(pg.mkPen(ink))
+            a.setTextPen(pg.mkPen(ink))
 
     # --------------------------------------------------------------- plumbing
     def _auto(self):
@@ -162,6 +174,8 @@ class OverlayTab(QtWidgets.QWidget):
                 fill = pg.FillBetweenItem(c, base, brush=pg.mkBrush(r, g, b, 60))
                 self.plot.addItem(fill)
             self.plot.addItem(c)
+            if self.chk_med.isChecked():
+                self._median_mark(s, off, xf)
         self.ax_x.set_spec(xf)
         self.plot.setLabel("bottom", self.win.ws.label(ch, s0))
         self.plot.setLabel("left", ov.NORM_LABEL[norm])
@@ -180,6 +194,27 @@ class OverlayTab(QtWidgets.QWidget):
                 msg += " and %d more" % (len(thin) - 4)
         self.note.setText(msg)
 
+    def _median_mark(self, series, off, xf):
+        """A tick at the curve's median, from its baseline to the curve.
+
+        This is what makes a stack of curves answer the question it was drawn to
+        answer. Comparing peak positions by eye across eight curves is guesswork, and
+        the eye is drawn to the tallest curve rather than to the one that moved. The
+        marks line up into a staircase when a population is drifting and into a column
+        when it is not, which is the whole comparison, read at a glance.
+
+        The median is held in raw units - a median quoted in logicle units is not a
+        number anyone can use - so it is put on the display axis here.
+        """
+        if not np.isfinite(series.median):
+            return
+        x = float(tx.apply(xf, series.median))
+        if not 0.0 <= x <= 1.0:
+            return
+        h = float(np.interp(x, series.x, series.y))
+        pen = pg.mkPen(series.colour, width=1.2, style=QtCore.Qt.DashLine)
+        self.plot.addItem(pg.PlotCurveItem([x, x], [off, off + h], pen=pen))
+
     def _legend(self, offs, stacked):
         """Names beside the curves when stacked, one block in the corner when not.
 
@@ -196,7 +231,8 @@ class OverlayTab(QtWidgets.QWidget):
                 t.setPos(0.008, off)
                 self.plot.addItem(t)
             return
-        html = "<div style='background:rgba(255,255,255,205);padding:3px'>"
+        bg = "255,255,255,205" if self.figure_mode else "29,33,40,215"
+        html = "<div style='background:rgba(%s);padding:3px'>" % bg
         for s in self.series:
             r, g, b = s.colour
             html += "<div style='color:rgb(%d,%d,%d)'>%s</div>" % (r, g, b, s.legend_text())
@@ -238,13 +274,20 @@ class OverlayTab(QtWidgets.QWidget):
             if not path:
                 return None
         from pyqtgraph.exporters import ImageExporter
-        self.plot.setBackground(theme.FIGURE)
+        # The figure goes on white, so everything the screen draws in near-white - the
+        # axes, and the panel behind the key - has to be redrawn in ink first, or it
+        # lands on the page as white on white.
+        self.figure_mode = True
+        self._paper(theme.FIGURE, theme.FIGURE_PLOT["axis"])
         try:
+            self.draw()
             ex = ImageExporter(self.plot.getPlotItem())
             ex.parameters()["width"] = int(width)
             ex.export(path)
         finally:
-            self.plot.setBackground(theme.CANVAS)
+            self.figure_mode = False
+            self._paper(theme.CANVAS, theme.SCREEN_PLOT["axis"])
+            self.draw()
         img = QtGui.QImage(path)
         if not img.isNull() and dpi:
             per_m = int(round(dpi / 0.0254))

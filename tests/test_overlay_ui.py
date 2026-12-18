@@ -165,7 +165,7 @@ def test_export_writes_a_real_image(win, tmp_path):
     assert not img.isNull() and img.width() == 800
 
 
-def test_export_puts_the_figure_on_white_and_the_tab_back_on_cream(win, tmp_path):
+def test_export_puts_the_figure_on_white_and_the_tab_back_on_the_dark_canvas(win, tmp_path):
     from cytolux import theme
     _pick(win.overlay)
     win.overlay.cb_source.setCurrentIndex(1)
@@ -174,6 +174,11 @@ def test_export_puts_the_figure_on_white_and_the_tab_back_on_cream(win, tmp_path
     img = QtGui.QImage(out)
     assert QtGui.QColor(img.pixel(3, 3)) == QtGui.QColor(theme.FIGURE)
     assert win.overlay.plot.backgroundBrush().color() == QtGui.QColor(theme.CANVAS)
+    # and the axes come back with it: on screen they are grey on black, in the figure
+    # black on white, and an export that left them behind would be unreadable either way
+    ink = win.overlay.plot.getPlotItem().getAxis("bottom").pen().color()
+    assert ink == QtGui.QColor(theme.SCREEN_PLOT["axis"])
+    assert not win.overlay.figure_mode
 
 
 def test_a_long_plate_is_capped_and_says_so(win):
