@@ -43,7 +43,7 @@ def linear(T, A=0.0):
     A is almost always zero, and was assumed to be zero until a real FlowJo workspace
     said otherwise: FlowJo writes `minRange` on a linear axis and sets it negative
     whenever the sample has events below zero, which on compensated scatter is most of
-    the time. One Stylus workspace had FSC-A on [-15799.7, 1048576]. Reading only
+    the time. One real workspace had FSC-A on [-15799.7, 1048576]. Reading only
     `maxRange` put every gate on that axis out by the offset - 1.5% of the axis, and
     1.5% of a scatter gate is a few hundred cells.
 

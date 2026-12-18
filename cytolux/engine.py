@@ -36,7 +36,7 @@ def read_keywords(path):
     Everything needed to list a sample - its channels, markers, ranges, event count and
     spillover matrix - lives in a few kilobytes at the front of the file. Handing the
     path to flowkit instead decodes the whole DATA segment to get at them, which costs
-    nothing on a 2 MB file and is ruinous on a plate: opening one 96-well Stylus plate
+    nothing on a 2 MB file and is ruinous on a plate: opening one 96-well plate
     read 3.4 GB off the drive and took three minutes before a single plot appeared.
 
     Keys come back the way flowkit presents them - lower-cased, leading '$' stripped -

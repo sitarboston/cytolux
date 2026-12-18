@@ -76,7 +76,7 @@ def parse_transforms(sample_el):
                 # minRange is not decoration. FlowJo sets it negative whenever the
                 # sample has events below zero, and a gate's coordinates are written
                 # against that axis. Dropping it shifted every gate on the axis by the
-                # offset; on one Stylus workspace FSC-A started at -15799.7, which is
+                # offset; on one real workspace FSC-A started at -15799.7, which is
                 # 1.5% of the axis, and no scatter gate in the file matched FlowJo.
                 mn = float(_attr(el, "minRange") or 0)
                 out[par] = tx.linear(mx, mn)

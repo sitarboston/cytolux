@@ -124,7 +124,7 @@ def test_unknown_kind_raises():
 # --- a linear axis that does not start at zero ---------------------------------------
 # FlowJo writes minRange on a linear axis and sets it negative whenever the sample has
 # events below zero, which on compensated scatter is most of the time. Cytolux read only
-# maxRange, so every gate on such an axis was out by the offset. On a real Stylus
+# maxRange, so every gate on such an axis was out by the offset. On a real NHP
 # workspace FSC-A ran from -15799.7, which is 1.5% of the axis, and the scatter gate
 # missed about 150 cells in 8,600 on every sample in the plate.
 
